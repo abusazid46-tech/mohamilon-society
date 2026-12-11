@@ -7,17 +7,26 @@
     "development": {
       "developmentClient": true,
       "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://blue-albatross-762783.hostingersite.com/api/v1"
+      },
       "android": {
         "buildType": "apk"
       }
     },
     "preview": {
       "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://blue-albatross-762783.hostingersite.com/api/v1"
+      },
       "android": {
         "buildType": "apk"
       }
     },
     "production": {
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://blue-albatross-762783.hostingersite.com/api/v1"
+      },
       "android": {
         "buildType": "app-bundle"
       }

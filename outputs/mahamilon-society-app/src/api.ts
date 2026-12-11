@@ -1,8 +1,13 @@
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
 
-const BASE_URL = process.env.EXPO_PUBLIC_API_URL ?? "https://blue-albatross-762783.hostingersite.com/api/v1";
+const BASE_URL = (process.env.EXPO_PUBLIC_API_URL || "https://blue-albatross-762783.hostingersite.com/api/v1").replace(/\/+$/, "");
 const TOKEN_KEY = "mahamilon_session";
+
+let onUnauthorizedCallback: (() => void) | null = null;
+export function setOnUnauthorizedHandler(handler: (() => void) | null) {
+  onUnauthorizedCallback = handler;
+}
 
 const sessionStore = {
   get: async () => Platform.OS === "web" ? globalThis.localStorage?.getItem(TOKEN_KEY) ?? null : SecureStore.getItemAsync(TOKEN_KEY),
@@ -33,6 +38,7 @@ export type MemberAccount = {
   share_count: number;
   monthly_commitment: number | string;
   effective_interest_rate: number | string;
+  interest_method?: "simple" | "compound" | string;
   maturity_amount?: number | string | null;
   matures_on?: string | null;
   opened_on?: string | null;
@@ -119,6 +125,7 @@ export type Dashboard = {
     active_accounts: number;
     mcs_score: number;
     maximum_loan: number;
+    interest_method?: "simple" | "compound" | string;
   };
   accounts: MemberAccount[];
   payments: any[];
@@ -135,24 +142,69 @@ export type Dashboard = {
   ledger: PassbookTransaction[];
 };
 
-async function request<T>(path: string, init: RequestInit = {}) {
+async function request<T>(path: string, init: RequestInit = {}, retries = 1): Promise<T> {
   const token = await sessionStore.get();
   const bodyIsForm = init.body instanceof FormData;
-  const response = await fetch(`${BASE_URL}${path}`, {
-    ...init,
-    headers: {
-      Accept: "application/json",
-      ...(bodyIsForm ? {} : { "Content-Type": "application/json" }),
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      ...init.headers,
-    },
-  });
-  const data = response.status === 204 ? null : await response.json().catch(() => ({ message: "Invalid server response" }));
-  if (!response.ok) throw new ApiError(data?.message ?? "Request failed", response.status, data?.errors);
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 18000);
+
+  let response: Response;
+  try {
+    response = await fetch(`${BASE_URL}${path}`, {
+      ...init,
+      signal: controller.signal,
+      headers: {
+        Accept: "application/json",
+        ...(bodyIsForm ? {} : { "Content-Type": "application/json" }),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...init.headers,
+      },
+    });
+  } catch (networkErr: any) {
+    clearTimeout(timeoutId);
+    if (retries > 0) {
+      await new Promise((r) => setTimeout(r, 600));
+      return request<T>(path, init, retries - 1);
+    }
+    const isAbort = networkErr?.name === "AbortError";
+    throw new ApiError(
+      isAbort
+        ? "Server connection timed out. Please check your internet and try again."
+        : "Unable to connect to the society server. Check your internet connection and retry.",
+      0
+    );
+  } finally {
+    clearTimeout(timeoutId);
+  }
+
+  let data: any = null;
+  if (response.status !== 204) {
+    const rawText = await response.text().catch(() => "");
+    try {
+      data = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      data = {
+        message: response.ok
+          ? "Unexpected server response format."
+          : `Server returned HTTP ${response.status}. Please try again shortly.`,
+      };
+    }
+  }
+
+  if (response.status === 401 && path !== "/auth/login") {
+    await sessionStore.remove().catch(() => undefined);
+    onUnauthorizedCallback?.();
+  }
+
+  if (!response.ok) {
+    throw new ApiError(data?.message ?? `Request failed (HTTP ${response.status})`, response.status, data?.errors);
+  }
   return data as T;
 }
 
 export const api = {
+  getBaseUrl: () => BASE_URL,
+  health: () => request<{ status: string; service: string; database?: string; time?: string }>("/health"),
   login: async (phone: string, mpin: string) => {
     const data = await request<{ token: string }>("/auth/login", {
       method: "POST",

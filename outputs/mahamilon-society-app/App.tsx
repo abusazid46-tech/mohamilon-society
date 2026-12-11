@@ -22,7 +22,7 @@ import {
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { Scheme } from "./src/domain";
 import { colors, shadow } from "./src/theme";
-import { api, ApiError, Dashboard, MemberAccount, AccountPassbookData, RdInstallment } from "./src/api";
+import { api, ApiError, Dashboard, MemberAccount, AccountPassbookData, RdInstallment, setOnUnauthorizedHandler } from "./src/api";
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -64,6 +64,7 @@ type LoanForm = {
   purpose: string;
   income: string;
   tenure: string;
+  loanCategory: "member_loan" | "additional_loan";
   loanType: "personal" | "business" | "emergency";
   emiFrequency: "daily" | "weekly" | "monthly";
 };
@@ -133,22 +134,47 @@ function AppContent() {
     purpose: "",
     income: "",
     tenure: "",
+    loanCategory: "member_loan",
     loanType: "personal",
     emiFrequency: "monthly"
   });
   const [loginErrors, setLoginErrors] = useState<Record<string, string>>({});
   const [regErrors, setRegErrors] = useState<Record<string, string>>({});
   const [authErrorMessage, setAuthErrorMessage] = useState<string | null>(null);
+  const [serverStatus, setServerStatus] = useState<{ state: "checking" | "connected" | "error"; detail?: string }>({ state: "checking" });
+
+  const checkServerHealth = async () => {
+    setServerStatus({ state: "checking" });
+    try {
+      const h = await api.health();
+      setServerStatus({
+        state: h.status === "ok" ? "connected" : "error",
+        detail: h.database === "connected" ? "Live Server & Database Connected" : "Server Connected",
+      });
+    } catch (err: any) {
+      setServerStatus({
+        state: "error",
+        detail: err instanceof ApiError ? err.message : "Server unreachable",
+      });
+    }
+  };
 
   useEffect(() => {
     Notifications.requestPermissionsAsync().catch(() => undefined);
+    setOnUnauthorizedHandler(() => {
+      setIsLoggedIn(false);
+      setAuthErrorMessage("Session expired or MPIN changed. Please log in again.");
+    });
+    checkServerHealth();
     api.hasSession().then(async (hasSession) => { if(hasSession){setIsLoggedIn(true); await refreshData();} }).catch(() => undefined);
+    return () => setOnUnauthorizedHandler(null);
   }, []);
 
   const refreshData = async () => {
     setLoading(true);
     try {
       const [data,serverSchemes]=await Promise.all([api.dashboard(),api.schemes()]);
+      setServerStatus({ state: "connected", detail: "Live Server & Database Synchronized" });
       setDashboard(data);
       setLiveSchemes(serverSchemes.map((s:any)=>({
         id:String(s.id), title:s.name, type:s.type.toUpperCase()==="FD"?"FD":"RD",
@@ -159,14 +185,20 @@ function AppContent() {
       } as Scheme)));
     } catch(error) {
       if(error instanceof ApiError&&error.status===401){await api.logout();setIsLoggedIn(false);}
-      else Alert.alert("Sync failed",error instanceof ApiError?error.message:"Unable to reach server");
+      else {
+        const msg = error instanceof ApiError ? error.message : "Unable to reach server";
+        setServerStatus({ state: "error", detail: msg });
+        Alert.alert("Sync failed", msg);
+      }
     } finally { setLoading(false); }
   };
 
   const login = async () => {
     setAuthErrorMessage(null);
     const errs: Record<string, string> = {};
-    const cleanPhone = loginForm.phone.trim();
+    let cleanPhone = loginForm.phone.replace(/\D/g, "");
+    if (cleanPhone.length === 12 && cleanPhone.startsWith("91")) cleanPhone = cleanPhone.slice(2);
+    else if (cleanPhone.length === 11 && cleanPhone.startsWith("0")) cleanPhone = cleanPhone.slice(1);
     if (!cleanPhone) {
       errs.phone = "Mobile number is required";
     } else if (!/^[6-9][0-9]{9}$/.test(cleanPhone)) {
@@ -294,15 +326,21 @@ function AppContent() {
 
   const submitAccount = async () => {
     const scheme = liveSchemes.find(item => item.title === accountForm.plan) ?? liveSchemes[0];
-    const shares = Math.max(1, Number(accountForm.shares) || 1);
-    const calculatedDeposit = shares * 500;
-    const depositAmount = Number(accountForm.deposit) || calculatedDeposit;
     if (!scheme) {
       Alert.alert("Complete request", "Choose an account scheme.");
       return;
     }
+    const isFdScheme = scheme.type === "FD";
+    const shares = isFdScheme ? 0 : Math.max(1, Number(accountForm.shares) || 1);
+    const calculatedDeposit = isFdScheme ? 1000 : shares * 500;
+    const depositAmount = Number(accountForm.deposit) || calculatedDeposit;
     if (depositAmount < calculatedDeposit) {
-      Alert.alert("Deposit too low", `Minimum opening deposit for ${shares} share(s) is ₹${calculatedDeposit.toLocaleString("en-IN")}.`);
+      Alert.alert(
+        "Deposit too low",
+        isFdScheme
+          ? `Minimum opening deposit for Fixed Deposit is ₹${calculatedDeposit.toLocaleString("en-IN")}.`
+          : `Minimum opening deposit for ${shares} share(s) is ₹${calculatedDeposit.toLocaleString("en-IN")}.`
+      );
       return;
     }
     try {
@@ -335,6 +373,7 @@ function AppContent() {
     }
     try {
       await api.applyLoan({
+        loan_category: loanForm.loanCategory,
         loan_type: loanForm.loanType,
         emi_frequency: loanForm.emiFrequency,
         amount: Number(loanForm.amount),
@@ -343,12 +382,12 @@ function AppContent() {
         tenure_months: Number(loanForm.tenure)
       });
       await refreshData();
-      Alert.alert("Loan application submitted", loanForm.loanType === "emergency" ? "Emergency request is due for decision within three days." : "Your application is now under review.");
+      Alert.alert("Loan application submitted", loanForm.loanCategory === "additional_loan" ? "Your Additional Loan application has been submitted for committee review." : (loanForm.loanType === "emergency" ? "Emergency request is due for decision within three days." : "Your application is now under review."));
     } catch (error) {
       Alert.alert("Application failed", error instanceof ApiError ? error.message : "Server unavailable");
       return;
     }
-    setLoanForm({ amount: "", purpose: "", income: "", tenure: "", loanType: "personal", emiFrequency: "monthly" });
+    setLoanForm({ amount: "", purpose: "", income: "", tenure: "", loanCategory: "member_loan", loanType: "personal", emiFrequency: "monthly" });
   };
 
   const submitPayment = async (payment:any,utr:string) => {
@@ -390,6 +429,8 @@ function AppContent() {
         regErrors={regErrors}
         setRegErrors={setRegErrors}
         authErrorMessage={authErrorMessage}
+        serverStatus={serverStatus}
+        onRetryServer={checkServerHealth}
       />
     );
   }
@@ -435,7 +476,7 @@ function AppContent() {
             {activeTab === "kyc" && (
               <KycScreen kycStatus={dashboard.profile.kyc_status} rejectionNote={dashboard.profile.kyc_rejection_note} submitKyc={submitKyc} />
             )}
-            {activeTab === "profile" && <ProfileScreen profile={dashboard.profile} dashboard={dashboard} />}
+            {activeTab === "profile" && <ProfileScreen profile={dashboard.profile} dashboard={dashboard} serverStatus={serverStatus} onRetryServer={checkServerHealth} />}
             {loading && dashboard.profile.name==="" && <ActivityIndicator size="large" color={colors.navy} />}
           </ScrollView>
           <BottomNav activeTab={activeTab} setActiveTab={setActiveTab} />
@@ -469,7 +510,9 @@ function AuthScreen({
   setLoginErrors,
   regErrors,
   setRegErrors,
-  authErrorMessage
+  authErrorMessage,
+  serverStatus,
+  onRetryServer
 }: {
   mode: AuthMode;
   setMode: (mode: AuthMode) => void;
@@ -484,6 +527,8 @@ function AuthScreen({
   regErrors: Record<string, string>;
   setRegErrors: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   authErrorMessage: string | null;
+  serverStatus: { state: "checking" | "connected" | "error"; detail?: string };
+  onRetryServer: () => void;
 }) {
   return (
     <SafeAreaView style={styles.loginSafe} edges={["top","bottom","left","right"]}>
@@ -497,6 +542,34 @@ function AuthScreen({
             <Text style={styles.loginTitle}>Mahamilon Society</Text>
             <Text style={styles.loginSubtitle}>Member banking access</Text>
           </LinearGradient>
+
+          <Pressable
+            onPress={onRetryServer}
+            style={[
+              styles.serverStatusBar,
+              serverStatus.state === "connected"
+                ? { backgroundColor: "#ecfdf5", borderColor: "#6ee7b7" }
+                : serverStatus.state === "error"
+                ? { backgroundColor: "#fff1f2", borderColor: "#fda4af" }
+                : { backgroundColor: "#f0f9ff", borderColor: "#bae6fd" }
+            ]}
+          >
+            <Ionicons
+              name={serverStatus.state === "connected" ? "cloud-done" : serverStatus.state === "error" ? "cloud-offline" : "sync"}
+              size={16}
+              color={serverStatus.state === "connected" ? "#047857" : serverStatus.state === "error" ? colors.red : colors.navy}
+            />
+            <Text
+              style={[
+                styles.serverStatusText,
+                { color: serverStatus.state === "connected" ? "#047857" : serverStatus.state === "error" ? colors.red : colors.navy }
+              ]}
+            >
+              {serverStatus.state === "checking"
+                ? "Checking society server connection..."
+                : serverStatus.detail || (serverStatus.state === "connected" ? "Connected to Society Server" : "Server connection issue · Tap to Retry")}
+            </Text>
+          </Pressable>
 
           <View style={styles.authSwitch}>
             <Pressable
@@ -1000,7 +1073,7 @@ function AccountsScreen({
                   <>
                     <InfoRow label="Principal Deposited" value={`₹${Number(account.principal || account.balance).toLocaleString("en-IN")}`} emphasis />
                     <InfoRow label="Target Maturity" value={`₹${Number(account.maturity_amount || 0).toLocaleString("en-IN")}`} emphasis />
-                    <InfoRow label="Interest Rate" value={`${account.effective_interest_rate}% p.a. Simple Interest`} />
+                    <InfoRow label="Interest Rate & Method" value={`${account.effective_interest_rate}% p.a. (${(account.interest_method || "simple").toLowerCase() === "compound" ? "Compound" : "Simple"})`} />
                     <InfoRow label="Tenure" value={account.term_months ? `${account.term_months} Months` : "Flexible"} />
                     <InfoRow label="Matures On" value={account.matures_on ? new Date(account.matures_on).toLocaleDateString() : "Active"} />
                     <InfoRow label="Current Balance" value={`₹${Number(account.balance).toLocaleString("en-IN")}`} />
@@ -1018,6 +1091,7 @@ function AccountsScreen({
                       label="Installment Commitment"
                       value={`₹${Number(account.monthly_commitment).toLocaleString("en-IN")} / ${account.deposit_frequency || "month"}`}
                     />
+                    <InfoRow label="Interest Method" value={`${account.effective_interest_rate}% p.a. (${(account.interest_method || "simple").toLowerCase() === "compound" ? "Compound" : "Simple"})`} />
                     {Number(account.total_due) > 0 ? (
                       <View style={{ marginVertical: 4 }}>
                         <InfoRow
@@ -1114,11 +1188,13 @@ function AccountsScreen({
               key={scheme.id}
               style={[styles.quickAction, selected && { borderColor: colors.navy, backgroundColor: "#edf4ff" }]}
               onPress={() => {
+                const isFd = scheme.type === "FD";
                 const sharesNum = Math.max(1, parseInt(form.shares, 10) || 1);
                 setForm((prev) => ({
                   ...prev,
                   plan: scheme.title,
-                  deposit: String(sharesNum * 500)
+                  shares: isFd ? "0" : (prev.shares === "0" ? "1" : prev.shares),
+                  deposit: isFd ? "20000" : String(sharesNum * 500)
                 }));
               }}
             >
@@ -1127,27 +1203,39 @@ function AccountsScreen({
             </Pressable>
           );
         })}
-        <FormInput
-          label="Number of ₹500 monthly shares"
-          value={form.shares}
-          keyboardType="numeric"
-          onChangeText={(shares) => {
-            const num = Math.max(1, parseInt(shares, 10) || 1);
-            setForm((prev) => ({
-              ...prev,
-              shares,
-              deposit: String(num * 500)
-            }));
-          }}
-        />
-        <Text style={styles.sharesCalculationHint}>
-          ₹500 per share: {form.shares || 1} share(s) = ₹{((Math.max(1, parseInt(form.shares, 10) || 1)) * 500).toLocaleString("en-IN")} opening deposit
-        </Text>
+        {(schemes.find((s) => s.title === form.plan)?.type === "FD") ? (
+          <Text style={styles.sharesCalculationHint}>
+            Fixed Deposit accounts do not allot society shares. Enter Opening Deposit Amount directly below.
+          </Text>
+        ) : (
+          <>
+            <FormInput
+              label="Number of ₹500 monthly shares"
+              value={form.shares}
+              keyboardType="numeric"
+              onChangeText={(shares) => {
+                const num = Math.max(1, parseInt(shares, 10) || 1);
+                setForm((prev) => ({
+                  ...prev,
+                  shares,
+                  deposit: String(num * 500)
+                }));
+              }}
+            />
+            <Text style={styles.sharesCalculationHint}>
+              ₹500 per share: {form.shares || 1} share(s) = ₹{((Math.max(1, parseInt(form.shares, 10) || 1)) * 500).toLocaleString("en-IN")} opening deposit
+            </Text>
+          </>
+        )}
         <FormInput
           label="Opening deposit (₹)"
           value={form.deposit}
           keyboardType="numeric"
-          error={Number(form.deposit) < (Math.max(1, parseInt(form.shares, 10) || 1) * 500) ? `Minimum deposit for ${form.shares || 1} share(s) is ₹${(Math.max(1, parseInt(form.shares, 10) || 1) * 500).toLocaleString("en-IN")}` : undefined}
+          error={
+            (schemes.find((s) => s.title === form.plan)?.type === "FD")
+              ? (Number(form.deposit) < 1000 ? "Minimum Fixed Deposit opening amount is ₹1,000" : undefined)
+              : (Number(form.deposit) < (Math.max(1, parseInt(form.shares, 10) || 1) * 500) ? `Minimum deposit for ${form.shares || 1} share(s) is ₹${(Math.max(1, parseInt(form.shares, 10) || 1) * 500).toLocaleString("en-IN")}` : undefined)
+          }
           onChangeText={(deposit) => setForm((prev) => ({ ...prev, deposit }))}
         />
         <ActionButton label="Submit Request" icon="cloud-upload-outline" onPress={submitAccount} />
@@ -1382,6 +1470,21 @@ function LoanScreen({
         <Text style={styles.helperText}>MCS reflects verified deposits, account history, completed loans, and rejected payment or loan events.</Text>
       </Panel>
       <Panel title="Loan Application" icon="document-text-outline">
+        <Text style={styles.fieldLabel}>Loan category</Text>
+        <View style={styles.choiceRow}>
+          {([
+            { id: "member_loan", label: "Standard Loan" },
+            { id: "additional_loan", label: "Additional Loan" }
+          ] as const).map(opt => (
+            <Pressable
+              key={opt.id}
+              style={[styles.choice, form.loanCategory === opt.id && styles.choiceActive]}
+              onPress={() => setForm(prev => ({ ...prev, loanCategory: opt.id }))}
+            >
+              <Text style={[styles.choiceText, form.loanCategory === opt.id && styles.choiceTextActive]}>{opt.label}</Text>
+            </Pressable>
+          ))}
+        </View>
         <Text style={styles.fieldLabel}>Loan type</Text>
         <View style={styles.choiceRow}>{(["personal","business","emergency"] as const).map(value=><Pressable key={value} style={[styles.choice,form.loanType===value&&styles.choiceActive]} onPress={()=>setForm(prev=>({...prev,loanType:value}))}><Text style={[styles.choiceText,form.loanType===value&&styles.choiceTextActive]}>{value==="emergency"?"Emergency health":value}</Text></Pressable>)}</View>
         <Text style={styles.fieldLabel}>EMI frequency</Text>
@@ -1418,7 +1521,10 @@ function LoanScreen({
               <Text style={styles.cardTitle}>{loan.purpose}</Text>
               <StatusPill label={loan.status} />
             </View>
-            <Text style={styles.cardMeta}>{loan.loan_type} · {loan.emi_frequency} EMI · ₹{Number(loan.amount).toLocaleString("en-IN")}</Text>
+            <Text style={styles.cardMeta}>
+              {loan.loan_category === "additional_loan" ? "Additional Loan · " : "Member Loan · "}
+              {loan.loan_type} · {loan.emi_frequency} EMI · ₹{Number(loan.amount).toLocaleString("en-IN")}
+            </Text>
             <InfoRow label="MCS at application" value={String(loan.mcs_snapshot??profile.mcs_score)} />
             {loan.annual_interest_rate&&<InfoRow label="Loan interest" value={`${loan.annual_interest_rate}% p.a.`}/>}
             {loan.outstanding_principal!==null&&loan.outstanding_principal!==undefined&&<InfoRow label="Outstanding principal" value={`₹${Number(loan.outstanding_principal).toLocaleString("en-IN")}`}/>}
@@ -1480,7 +1586,17 @@ function KycScreen({
   );
 }
 
-function ProfileScreen({ profile, dashboard }: { profile: Dashboard["profile"]; dashboard: Dashboard }) {
+function ProfileScreen({
+  profile,
+  dashboard,
+  serverStatus,
+  onRetryServer
+}: {
+  profile: Dashboard["profile"];
+  dashboard: Dashboard;
+  serverStatus: { state: "checking" | "connected" | "error"; detail?: string };
+  onRetryServer: () => void;
+}) {
   const activeLoans = dashboard.loans.filter(l => ["approved", "disbursed"].includes(l.status));
   const outstandingLoan = activeLoans.reduce((sum, l) => sum + Number(l.outstanding_principal ?? 0), 0);
 
@@ -1549,8 +1665,10 @@ function ProfileScreen({ profile, dashboard }: { profile: Dashboard["profile"]; 
 
       <Panel title="Security & Authentication" icon="lock-closed-outline">
         <InfoRow label="Login Method" value="Member ID + registered mobile + OTP/MPIN" />
+        <InfoRow label="Interest Mode" value={(profile.interest_method || "simple").toLowerCase() === "compound" ? "Compound Interest" : "Simple Interest"} />
         <InfoRow label="Device Alerts" value="Active & synchronized" />
-        <InfoRow label="Data Sync" value="Connected to encrypted live society ledger" emphasis />
+        <InfoRow label="Data Sync" value={serverStatus.detail || "Connected to live society database"} emphasis />
+        <ActionButton label="Test Server Connection" icon="cloud-done-outline" onPress={onRetryServer} />
       </Panel>
     </>
   );
@@ -2734,5 +2852,21 @@ const styles = StyleSheet.create({
     color: colors.red,
     fontWeight: "700",
     marginTop: 2
+  },
+  serverStatusBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    marginHorizontal: 18,
+    marginTop: 12,
+    borderRadius: 10,
+    borderWidth: 1
+  },
+  serverStatusText: {
+    fontSize: 12,
+    fontWeight: "700"
   }
 });

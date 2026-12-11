@@ -262,8 +262,13 @@
     <div class="cert-paper">
         <div class="cert-border">
             <div class="cert-header">
-                <div class="motto">Cooperative Credit & Thrift Society</div>
-                <h1>{{ $societyName }}</h1>
+                <div style="display:flex;justify-content:center;align-items:center;gap:14px;margin-bottom:6px;">
+                    @include('partials.society-logo', ['size' => 56])
+                    <div style="text-align:left;">
+                        <div class="motto" style="margin-bottom:2px;">Cooperative Credit & Thrift Society</div>
+                        <h1 style="margin:0;">{{ $societyName }}</h1>
+                    </div>
+                </div>
                 <div style="font-size: 11.5px; color: #475569; margin-bottom: 6px;">Registered under Cooperative Societies Act &bull; Serving Financial Prosperity</div>
                 <div class="badge-cert">Fixed Deposit Certificate</div>
             </div>
@@ -325,8 +330,8 @@
                         <span class="info-val">{{ $account->scheme_name }}</span>
                     </div>
                     <div class="info-row">
-                        <span class="info-label">Compounding Cycle:</span>
-                        <span class="info-val">Quarterly Compounded</span>
+                        <span class="info-label">Interest Method:</span>
+                        <span class="info-val">{{ ($account->interest_method ?? 'simple') === 'compound' ? 'Quarterly Compounded' : 'Simple Interest' }}</span>
                     </div>
                     <div class="info-row">
                         <span class="info-label">Registered Nominee:</span>
@@ -359,7 +364,7 @@
             </div>
 
             <div class="terms-footer">
-                <b>Terms & Conditions:</b> 1. Interest is compounded quarterly as per society bylaws. 2. Premature withdrawal is permitted subject to 1.0% interest rate penalty. 3. This certificate must be surrendered upon maturity or closure for final payment. 4. In case of depositor demise, settlement shall be made to the registered nominee.
+                <b>Terms & Conditions:</b> 1. Interest is calculated on a {{ ($account->interest_method ?? 'simple') === 'compound' ? 'quarterly compounded' : 'simple interest' }} basis as per account terms and society bylaws. 2. Premature withdrawal is permitted subject to 1.0% interest rate penalty. 3. This certificate must be surrendered upon maturity or closure for final payment. 4. In case of depositor demise, settlement shall be made to the registered nominee.
             </div>
         </div>
     </div>

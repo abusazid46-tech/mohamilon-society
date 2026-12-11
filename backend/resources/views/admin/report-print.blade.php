@@ -51,17 +51,10 @@
 <div class="container">
     <div class="header">
         <div class="header-brand">
-            <svg width="40" height="40" viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg" style="flex-shrink:0">
-                <circle cx="100" cy="100" r="95" fill="#082352" stroke="#f8d675" stroke-width="4"/>
-                <g transform="translate(100, 100)">
-                    <path d="M 0 -38 C 24 -38 32 -30 32 -14 C 32 16 0 34 0 38 C 0 34 -32 16 -32 -14 C -32 -30 -24 -38 0 -38 Z" fill="#092f6d" stroke="#f8d675" stroke-width="2.5"/>
-                    <path d="M 0 -24 L 0 16 M -18 -14 L 18 -14" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/>
-                    <text x="0" y="24" fill="#ffffff" font-size="10" font-family="Inter, system-ui, sans-serif" font-weight="800" text-anchor="middle">MMS</text>
-                </g>
-            </svg>
+            @include('partials.society-logo', ['size' => 44])
             <div>
                 <h1>Mahamilon Society</h1>
-                <p>{{ $reportTitle }} · Official Operations Report (Section 20)</p>
+                <p>{{ $reportTitle }} · Official Operations Report</p>
             </div>
         </div>
         <div style="font-size:11.5px;color:#bcd0f0;text-align:right">

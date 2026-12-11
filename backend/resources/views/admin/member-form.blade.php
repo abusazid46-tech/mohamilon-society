@@ -54,6 +54,21 @@
             box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
             padding: 36px 40px;
             position: relative;
+            overflow: hidden;
+        }
+        .app-watermark {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            opacity: 0.065;
+            pointer-events: none;
+            z-index: 0;
+            user-select: none;
+        }
+        .form-paper > *:not(.app-watermark):not(.photo-box) {
+            position: relative;
+            z-index: 1;
         }
 
         /* Document Header */
@@ -363,6 +378,16 @@
                 border: none;
                 padding: 0;
                 max-width: 100%;
+                overflow: visible;
+            }
+            .app-watermark {
+                position: fixed !important;
+                top: 50% !important;
+                left: 50% !important;
+                transform: translate(-50%, -50%) !important;
+                opacity: 0.075 !important;
+                -webkit-print-color-adjust: exact !important;
+                print-color-adjust: exact !important;
             }
             .doc-section-title {
                 background: #eee !important;
@@ -416,6 +441,11 @@
 
     <!-- MAIN PRINTABLE PAPER -->
     <div class="form-paper">
+        <!-- Official Society Logo Watermark -->
+        <div class="app-watermark">
+            @include('partials.society-logo', ['size' => 420, 'watermark' => true])
+        </div>
+
         <!-- Photo Box on Top Right (Standard Passport Format 3.5cm x 4.5cm) -->
         <div class="photo-box">
             @if(isset($photo) && $photo)
@@ -435,8 +465,13 @@
 
         <!-- HEADER -->
         <div class="doc-header">
-            <h1>Mahamilan Society</h1>
-            <p class="motto">Live for Today, Hope for Tomorrow</p>
+            <div style="display:flex;align-items:center;justify-content:center;gap:14px;">
+                @include('partials.society-logo', ['size' => 54])
+                <div style="text-align:left;">
+                    <h1 style="margin:0 0 2px;">Mahamilon Society</h1>
+                    <p class="motto">Live for Today, Hope for Tomorrow</p>
+                </div>
+            </div>
         </div>
 
         <!-- HEADER META -->

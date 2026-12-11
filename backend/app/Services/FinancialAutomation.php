@@ -22,12 +22,19 @@ final class FinancialAutomation
     public static function postDueInterest(): int
     {
         $posted = 0;
-        $accounts = DB::table('accounts')->join('schemes','schemes.id','=','accounts.scheme_id')
-            ->where('accounts.status','active')->where('accounts.balance','>',0)
-            ->select('accounts.*','schemes.deposit_frequency','schemes.annual_rate')->get();
+        $accounts = DB::table('accounts')
+            ->join('schemes', 'schemes.id', '=', 'accounts.scheme_id')
+            ->join('members', 'members.id', '=', 'accounts.member_id')
+            ->where('accounts.status', 'active')
+            ->where('accounts.balance', '>', 0)
+            ->select('accounts.*', 'schemes.deposit_frequency', 'schemes.annual_rate', 'members.interest_method as member_interest_method')
+            ->get();
         foreach ($accounts as $account) {
             $rate = (float) ($account->custom_interest_rate ?? $account->annual_rate);
             if ($rate <= 0) continue;
+            $method = in_array($account->interest_method ?? '', ['simple', 'compound'], true)
+                ? $account->interest_method
+                : (in_array($account->member_interest_method ?? '', ['simple', 'compound'], true) ? $account->member_interest_method : 'simple');
             $daily = $account->deposit_frequency === 'daily';
             for ($catchUp = 0; $catchUp < 400; $catchUp++) {
                 $last = Carbon::parse($account->last_interest_posted_on ?: $account->opened_on ?: $account->created_at)->startOfDay();
@@ -35,39 +42,60 @@ final class FinancialAutomation
                     ? $last->copy()->addDay()
                     : ($account->last_interest_posted_on ? $last->copy()->addDay()->endOfMonth() : $last->copy()->endOfMonth());
                 if ($periodEnd->isFuture()) break;
-                $opening = self::ledgerBalanceOn($account->id,$last);
+                $opening = self::ledgerBalanceOn($account->id, $last);
+                $days = max(0, $last->diffInDays($periodEnd));
                 $interest = 0.0;
-                for ($day=$last->copy()->addDay(); $day->lte($periodEnd); $day->addDay()) {
-                    $interest += self::ledgerBalanceOn($account->id,$day) * ($rate / 100) / 365;
+
+                if ($method === 'compound') {
+                    // Quarterly-equivalent daily compounding on full balance (principal + prior credited interest)
+                    $dailyFactor = pow(1 + ($rate / 400), 4 / 365) - 1;
+                    for ($day = $last->copy()->addDay(); $day->lte($periodEnd); $day->addDay()) {
+                        $dayBal = self::ledgerBalanceOn($account->id, $day);
+                        if ($dayBal > 0) {
+                            $interest += ($dayBal + $interest) * $dailyFactor;
+                        }
+                    }
+                } else {
+                    // Simple interest strictly on non-interest principal balance
+                    $creditedSoFar = (float) DB::table('interest_postings')->where('account_id', $account->id)->sum('interest_amount');
+                    for ($day = $last->copy()->addDay(); $day->lte($periodEnd); $day->addDay()) {
+                        $simpleBase = max(0, self::ledgerBalanceOn($account->id, $day) - $creditedSoFar);
+                        $interest += $simpleBase * ($rate / 100) / 365;
+                    }
                 }
-                $interest = round($interest,2);
+                $interest = round($interest, 2);
                 if ($interest <= 0) break;
-                $inserted = DB::transaction(function () use ($account,$last,$periodEnd,$rate,$opening,$interest) {
-                    $exists = DB::table('interest_postings')->where('account_id',$account->id)->whereDate('period_end',$periodEnd)->exists();
+                $inserted = DB::transaction(function () use ($account, $last, $periodEnd, $rate, $method, $opening, $interest) {
+                    $exists = DB::table('interest_postings')->where('account_id', $account->id)->whereDate('period_end', '>=', $periodEnd)->exists();
                     if ($exists) return false;
                     $ledgerId = DB::table('ledger_entries')->insertGetId([
                         'reference' => (string) Str::uuid(), 'account_id' => $account->id, 'direction' => 'credit',
-                        'amount' => $interest, 'description' => 'Interest posting through '.$periodEnd->toDateString(),
+                        'amount' => $interest, 'description' => ucfirst($method) . " Interest ({$rate}%) through " . $periodEnd->toDateString(),
                         'status' => 'posted', 'posted_at' => $periodEnd->copy()->startOfDay(), 'created_at' => now(), 'updated_at' => now(),
                     ]);
-                    DB::table('accounts')->where('id',$account->id)->increment('balance',$interest,[
-                        'last_interest_posted_on'=>$periodEnd->toDateString(),'updated_at'=>now()
+                    DB::table('accounts')->where('id', $account->id)->increment('balance', $interest, [
+                        'last_interest_posted_on' => $periodEnd->toDateString(), 'updated_at' => now(),
                     ]);
-                    $postingId = DB::table('interest_postings')->insertGetId([
-                        'account_id'=>$account->id,'period_start'=>$last->toDateString(),'period_end'=>$periodEnd->toDateString(),
-                        'annual_rate'=>$rate,'opening_balance'=>$opening,'interest_amount'=>$interest,'ledger_entry_id'=>$ledgerId,
-                        'created_at'=>now(),'updated_at'=>now(),
-                    ]);
+                    $postingData = [
+                        'account_id' => $account->id, 'period_start' => $last->toDateString(), 'period_end' => $periodEnd->toDateString(),
+                        'annual_rate' => $rate, 'interest_method' => $method, 'opening_balance' => $opening,
+                        'interest_amount' => $interest, 'ledger_entry_id' => $ledgerId,
+                        'created_at' => now(), 'updated_at' => now(),
+                    ];
+                    if (!\Illuminate\Support\Facades\Schema::hasColumn('interest_postings', 'interest_method')) {
+                        unset($postingData['interest_method']);
+                    }
+                    $postingId = DB::table('interest_postings')->insertGetId($postingData);
                     FinanceLedger::profitLoss(
                         'expense', 'member_interest', $interest,
-                        'Interest credited to member account '.$account->account_no,
+                        ucfirst($method) . ' interest credited to member account ' . $account->account_no,
                         null, 'interest_posting', $postingId, $periodEnd->toDateString()
                     );
                     return true;
                 });
                 $account->last_interest_posted_on = $periodEnd->toDateString();
                 if ($inserted) { $account->balance = $opening + $interest; $posted++; }
-                else $account->balance = (float)DB::table('accounts')->where('id',$account->id)->value('balance');
+                else $account->balance = (float) DB::table('accounts')->where('id', $account->id)->value('balance');
             }
         }
         return $posted;
@@ -145,10 +173,12 @@ final class FinancialAutomation
                     $loan->application_no.' requires an immediate decision.',
                     'emergency-'.$loan->id.'-'.($overdue?'breach':'warning'),'/admin#loans');
             }
-            MemberNotifier::send(MemberNotifier::memberUserId($loan->member_id),'emergency_sla',
-                $overdue ? 'Emergency loan decision delayed' : 'Emergency loan is under priority review',
-                $overdue ? 'Your emergency loan exceeded the three-day decision target and has been escalated.' : 'Your emergency loan is due for a decision within one day.',
-                'member-emergency-'.$loan->id.'-'.($overdue?'breach':'warning'),'/loan');
+            if ($loan->member_id) {
+                MemberNotifier::send(MemberNotifier::memberUserId($loan->member_id),'emergency_sla',
+                    $overdue ? 'Emergency loan decision delayed' : 'Emergency loan is under priority review',
+                    $overdue ? 'Your emergency loan exceeded the three-day decision target and has been escalated.' : 'Your emergency loan is due for a decision within one day.',
+                    'member-emergency-'.$loan->id.'-'.($overdue?'breach':'warning'),'/loan');
+            }
             $count++;
         }
         return $count;

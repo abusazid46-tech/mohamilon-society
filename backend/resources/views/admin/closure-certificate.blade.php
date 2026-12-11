@@ -314,8 +314,13 @@
         <div class="cert-border">
             <!-- Header -->
             <div class="cert-header">
-                <h1>Mahamilan Society</h1>
-                <p class="motto">Live for Today, Hope for Tomorrow</p>
+                <div style="display:flex;justify-content:center;align-items:center;gap:14px;margin-bottom:6px;">
+                    @include('partials.society-logo', ['size' => 54])
+                    <div style="text-align:left;">
+                        <h1 style="margin:0;">Mahamilon Society</h1>
+                        <p class="motto" style="margin:2px 0 0;">Live for Today, Hope for Tomorrow</p>
+                    </div>
+                </div>
                 <p class="regd">Registered under Society Registration Act · Guwahati, Assam</p>
             </div>
 

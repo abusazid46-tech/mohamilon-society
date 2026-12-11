@@ -53,7 +53,14 @@ class AdminController extends Controller
                 if (!Schema::hasColumn('members', 'intro2_address')) $table->text('intro2_address')->nullable();
                 if (!Schema::hasColumn('members', 'aadhaar_no')) $table->string('aadhaar_no', 25)->nullable();
                 if (!Schema::hasColumn('members', 'pan_no')) $table->string('pan_no', 20)->nullable();
+                if (!Schema::hasColumn('members', 'interest_method')) $table->string('interest_method', 20)->default('simple');
+                if (!Schema::hasColumn('members', 'default_interest_rate')) $table->decimal('default_interest_rate', 6, 3)->nullable();
             });
+            if (!Schema::hasColumn('accounts', 'interest_method')) {
+                Schema::table('accounts', function (Blueprint $table) {
+                    $table->string('interest_method', 20)->default('simple');
+                });
+            }
         } catch (\Throwable $e) {
             // Ignore schema migration conflicts
         }
@@ -153,6 +160,7 @@ class AdminController extends Controller
         $members = DB::table('members')->join('users','users.id','=','members.user_id')
             ->select('members.*','users.name','users.phone','users.email','users.status as user_status')
             ->selectRaw("(SELECT COALESCE(SUM(balance),0) FROM accounts WHERE accounts.member_id=members.id AND accounts.status='active') AS active_savings")
+            ->selectRaw("(SELECT COUNT(*) FROM loan_applications WHERE loan_applications.member_id=members.id AND loan_applications.status IN ('submitted','under_review','approved','disbursed')) AS active_loans_count")
             ->latest('members.id')->limit(100)->get();
         $today = Carbon::today();
         $profitLoss = [
@@ -304,36 +312,45 @@ class AdminController extends Controller
             'schemes' => DB::table('schemes')->where('active', true)->orderBy('name')->get(),
             'accounts' => DB::table('accounts')->join('members','members.id','=','accounts.member_id')
                 ->join('users','users.id','=','members.user_id')->join('schemes','schemes.id','=','accounts.scheme_id')
-                ->select('accounts.*','users.name','members.member_no','schemes.name as scheme_name','schemes.annual_rate',
-                    DB::raw('COALESCE(accounts.custom_interest_rate, schemes.annual_rate) as effective_interest_rate'))
+                ->select('accounts.*','users.name','members.member_no','members.interest_method as member_interest_method','schemes.name as scheme_name','schemes.type as scheme_type','schemes.annual_rate',
+                    DB::raw('COALESCE(accounts.custom_interest_rate, members.default_interest_rate, schemes.annual_rate) as effective_interest_rate'),
+                    DB::raw("COALESCE(accounts.interest_method, members.interest_method, 'simple') as effective_interest_method"))
                 ->latest('accounts.id')->limit(100)->get(),
             'payments' => DB::table('payments')->join('accounts','accounts.id','=','payments.account_id')
                 ->join('members','members.id','=','accounts.member_id')->join('users','users.id','=','members.user_id')
                 ->select('payments.*','accounts.account_no','users.name')->latest('payments.id')->limit(100)->get(),
             'transactions' => $filteredTransactions,
-            'loans' => DB::table('loan_applications')->join('members','members.id','=','loan_applications.member_id')
-                ->join('users','users.id','=','members.user_id')
+            'loans' => DB::table('loan_applications')->leftJoin('members','members.id','=','loan_applications.member_id')
+                ->leftJoin('users','users.id','=','members.user_id')
                 ->leftJoin('users as verifier', 'verifier.id', '=', 'loan_applications.verified_by')
                 ->select(
                     'loan_applications.*',
-                    'users.name', 'users.phone', 'users.email', 'members.member_no', 'members.mcs_score', 'members.kyc_status',
+                    DB::raw("COALESCE(users.name, loan_applications.borrower_name) as name"),
+                    DB::raw("COALESCE(users.phone, loan_applications.borrower_phone) as phone"),
+                    'users.email',
+                    DB::raw("COALESCE(members.member_no, 'NON-MEMBER') as member_no"),
+                    DB::raw("COALESCE(members.mcs_score, 500) as mcs_score"),
+                    DB::raw("COALESCE(members.kyc_status, 'external') as kyc_status"),
                     'verifier.name as verifier_name',
-                    DB::raw("(SELECT COALESCE(SUM(balance),0) FROM accounts WHERE accounts.member_id=members.id AND accounts.status='active') as member_savings"),
-                    DB::raw("(SELECT COALESCE(SUM(outstanding_principal),0) FROM loan_applications la WHERE la.member_id=members.id AND la.status IN ('approved','disbursed') AND la.id != loan_applications.id) as existing_outstanding"),
-                    DB::raw("(SELECT COUNT(*) FROM loan_applications la WHERE la.member_id=members.id AND la.id != loan_applications.id) as previous_loans_count")
+                    DB::raw("CASE WHEN loan_applications.member_id IS NOT NULL THEN (SELECT COALESCE(SUM(balance),0) FROM accounts WHERE accounts.member_id=loan_applications.member_id AND accounts.status='active') ELSE 0 END as member_savings"),
+                    DB::raw("CASE WHEN loan_applications.member_id IS NOT NULL THEN (SELECT COALESCE(SUM(outstanding_principal),0) FROM loan_applications la WHERE la.member_id=loan_applications.member_id AND la.status IN ('approved','disbursed') AND la.id != loan_applications.id) ELSE 0 END as existing_outstanding"),
+                    DB::raw("CASE WHEN loan_applications.member_id IS NOT NULL THEN (SELECT COUNT(*) FROM loan_applications la WHERE la.member_id=loan_applications.member_id AND la.id != loan_applications.id) ELSE 0 END as previous_loans_count")
                 )
-                ->latest('loan_applications.id')->limit(100)->get(),
+                ->latest('loan_applications.id')->limit(150)->get(),
             'repayments' => DB::table('loan_repayments')->join('loan_applications','loan_applications.id','=','loan_repayments.loan_id')
-                ->join('members','members.id','=','loan_applications.member_id')->join('users','users.id','=','members.user_id')
-                ->select('loan_repayments.*','loan_applications.application_no','users.name')
+                ->leftJoin('members','members.id','=','loan_applications.member_id')->leftJoin('users','users.id','=','members.user_id')
+                ->select('loan_repayments.*','loan_applications.application_no','loan_applications.loan_category', DB::raw("COALESCE(users.name, loan_applications.borrower_name) as name"))
                 ->latest('loan_repayments.id')->limit(100)->get(),
             'installments' => $installments = DB::table('loan_installments')->join('loan_applications','loan_applications.id','=','loan_installments.loan_id')
-                ->join('members','members.id','=','loan_applications.member_id')->join('users','users.id','=','members.user_id')
+                ->leftJoin('members','members.id','=','loan_applications.member_id')->leftJoin('users','users.id','=','members.user_id')
                 ->select(
                     'loan_installments.*',
                     'loan_applications.application_no',
+                    'loan_applications.loan_category',
                     'loan_applications.outstanding_principal',
-                    'users.name', 'users.phone', 'members.member_no',
+                    DB::raw("COALESCE(users.name, loan_applications.borrower_name) as name"),
+                    DB::raw("COALESCE(users.phone, loan_applications.borrower_phone) as phone"),
+                    DB::raw("COALESCE(members.member_no, 'NON-MEMBER') as member_no"),
                     DB::raw('(loan_installments.principal_due + loan_installments.interest_due + loan_installments.penalty_due) as total_payable'),
                     DB::raw('(loan_installments.principal_due + loan_installments.interest_due + loan_installments.penalty_due - loan_installments.paid_amount) as total_outstanding'),
                     DB::raw('CASE WHEN loan_installments.due_on < CURRENT_DATE THEN DATEDIFF(CURRENT_DATE, loan_installments.due_on) ELSE 0 END as days_overdue')
@@ -367,10 +384,16 @@ class AdminController extends Controller
             'filteredExpenses' => $filteredExpenses,
             'filteredPnl' => $filteredPnl,
             'bankAccounts' => DB::table('bank_accounts')->orderBy('bank_name')->get(),
-            'receipts' => DB::table('receipts')->join('members','members.id','=','receipts.member_id')
-                ->join('users','users.id','=','members.user_id')
+            'receipts' => DB::table('receipts')->leftJoin('members','members.id','=','receipts.member_id')
+                ->leftJoin('users','users.id','=','members.user_id')
                 ->leftJoin('accounts','accounts.id','=','receipts.account_id')
-                ->select('receipts.*','users.name','members.member_no','accounts.account_no')->latest('receipts.id')->limit(100)->get(),
+                ->leftJoin('loan_applications','loan_applications.id','=','receipts.loan_id')
+                ->select(
+                    'receipts.*',
+                    DB::raw("COALESCE(users.name, loan_applications.borrower_name, receipts.payer_name) as name"),
+                    DB::raw("COALESCE(members.member_no, 'NON-MEMBER') as member_no"),
+                    'accounts.account_no'
+                )->latest('receipts.id')->limit(100)->get(),
             'rdInstallments' => DB::table('rd_installments')->join('accounts','accounts.id','=','rd_installments.account_id')
                 ->join('members','members.id','=','accounts.member_id')->join('users','users.id','=','members.user_id')
                 ->select('rd_installments.*','accounts.account_no','users.name')
@@ -518,8 +541,9 @@ class AdminController extends Controller
             'date_of_joining' => 'nullable|date',
             'account_opening_date' => 'nullable|date',
             'scheme_id' => 'required|exists:schemes,id',
-            'opening_deposit' => 'required|numeric|min:1', 'share_count' => 'nullable|integer|min:1|max:100',
+            'opening_deposit' => 'required|numeric|min:1', 'share_count' => 'nullable|integer|min:0|max:100',
             'custom_interest_rate' => 'nullable|numeric|min:0|max:30',
+            'interest_method' => 'nullable|in:simple,compound',
             'tenure_months' => 'nullable|integer|min:1|max:600',
             'maturity_date' => 'nullable|date',
         ]);
@@ -535,17 +559,27 @@ class AdminController extends Controller
         }
 
         $scheme = DB::table('schemes')->where('id', $data['scheme_id'])->where('active', true)->firstOrFail();
-        $shares = max(1, (int) ($data['share_count'] ?? 1));
+        $isFdScheme = $scheme->type === 'fd';
+        $shares = $isFdScheme ? 0 : max(1, (int) ($data['share_count'] ?? 1));
         $calculatedShareDeposit = $shares * 500;
-        if (empty($data['opening_deposit']) || (in_array($scheme->type, ['savings', 'rd'], true) && (float) $data['opening_deposit'] < $calculatedShareDeposit)) {
+        if (! $isFdScheme && (empty($data['opening_deposit']) || (in_array($scheme->type, ['savings', 'rd'], true) && (float) $data['opening_deposit'] < $calculatedShareDeposit))) {
             $data['opening_deposit'] = $calculatedShareDeposit;
         }
-        $minimum = in_array($scheme->code, ['SAVINGS','RD-MONTHLY'], true) ? $calculatedShareDeposit : (float) $scheme->minimum_amount;
-        abort_if((float) $data['opening_deposit'] < $minimum, 422, "Opening deposit is below the required minimum (₹{$minimum} for {$shares} share(s)).");
+        $minimum = $isFdScheme
+            ? 1000.0
+            : (in_array($scheme->code, ['SAVINGS','RD-MONTHLY'], true) ? $calculatedShareDeposit : (float) $scheme->minimum_amount);
+        abort_if((float) $data['opening_deposit'] < $minimum, 422, $isFdScheme
+            ? "Opening deposit for Fixed Deposit must be at least ₹" . number_format($minimum, 2) . "."
+            : "Opening deposit is below the required minimum (₹{$minimum} for {$shares} share(s)).");
+
+        $interestMethod = in_array($data['interest_method'] ?? '', ['simple', 'compound'], true)
+            ? $data['interest_method']
+            : (in_array($member->interest_method ?? '', ['simple', 'compound'], true) ? $member->interest_method : 'simple');
+
         $canApprove = ! $isNewApplicant && StaffPermissions::allows($request->user(), 'account.approve');
         $accountNo = $this->accountNumber();
 
-        DB::transaction(function () use ($request, $data, $scheme, $shares, $canApprove, $accountNo, $isNewApplicant, $member) {
+        DB::transaction(function () use ($request, $data, $scheme, $shares, $isFdScheme, $interestMethod, $canApprove, $accountNo, $isNewApplicant, $member) {
             $memberId = $member?->id;
             $memberNo = $member?->member_no;
             $joiningDate = !empty($data['date_of_joining']) ? Carbon::parse($data['date_of_joining']) : now();
@@ -563,20 +597,33 @@ class AdminController extends Controller
             // Calculate estimated maturity amount if tenure and rate are present
             $rate = isset($data['custom_interest_rate']) && $data['custom_interest_rate'] !== null && $data['custom_interest_rate'] !== ''
                 ? (float) $data['custom_interest_rate']
-                : (float) $scheme->annual_rate;
+                : (float) ($member->default_interest_rate ?? $scheme->annual_rate);
             $maturityAmount = null;
             if ($tenureMonths && $rate > 0) {
                 if ($scheme->type === 'fd') {
-                    $calc = DepositCalculator::calculateFd((float)$data['opening_deposit'], $rate, $tenureMonths, $accountOpeningDate->toDateString());
+                    $calc = DepositCalculator::calculateFd((float)$data['opening_deposit'], $rate, $tenureMonths, $accountOpeningDate->toDateString(), $interestMethod);
                     $maturityAmount = $calc['maturity_amount'];
                 } elseif ($scheme->type === 'rd') {
                     $totalPrincipal = (float)$data['opening_deposit'] * $tenureMonths;
-                    $profit = round((float)$data['opening_deposit'] * (($tenureMonths * ($tenureMonths + 1)) / 24) * ($rate / 100), 2);
-                    $maturityAmount = round($totalPrincipal + $profit, 2);
+                    if ($interestMethod === 'compound') {
+                        $val = 0.0;
+                        $qRate = $rate / 400;
+                        for ($i = 1; $i <= $tenureMonths; $i++) {
+                            $val += (float)$data['opening_deposit'] * pow(1 + $qRate, ($tenureMonths - $i + 1) / 3);
+                        }
+                        $maturityAmount = round($val, 2);
+                    } else {
+                        $profit = round((float)$data['opening_deposit'] * (($tenureMonths * ($tenureMonths + 1)) / 24) * ($rate / 100), 2);
+                        $maturityAmount = round($totalPrincipal + $profit, 2);
+                    }
                 } else {
                     $t = $tenureMonths / 12;
-                    $profit = round((float)$data['opening_deposit'] * ($rate / 100) * $t, 2);
-                    $maturityAmount = round((float)$data['opening_deposit'] + $profit, 2);
+                    if ($interestMethod === 'compound') {
+                        $maturityAmount = round((float)$data['opening_deposit'] * pow(1 + ($rate / 400), 4 * $t), 2);
+                    } else {
+                        $profit = round((float)$data['opening_deposit'] * ($rate / 100) * $t, 2);
+                        $maturityAmount = round((float)$data['opening_deposit'] + $profit, 2);
+                    }
                 }
             }
 
@@ -640,6 +687,8 @@ class AdminController extends Controller
                     'pan_last4' => !empty($data['applicant_pan']) ? substr(strtoupper(trim($data['applicant_pan'])), -4) : null,
                     'kyc_status' => 'not_submitted',
                     'mcs_score' => 500,
+                    'interest_method' => $interestMethod,
+                    'default_interest_rate' => isset($data['custom_interest_rate']) && $data['custom_interest_rate'] !== '' ? (float) $data['custom_interest_rate'] : null,
                     'created_at' => $joiningDate,
                     'updated_at' => $joiningDate,
                 ];
@@ -655,8 +704,9 @@ class AdminController extends Controller
 
             $id = DB::table('accounts')->insertGetId([
                 'account_no' => $accountNo, 'member_id' => $memberId, 'scheme_id' => $data['scheme_id'],
-                'share_count' => $shares, 'monthly_commitment' => in_array($scheme->code, ['SAVINGS','RD-MONTHLY'], true) ? 500 * $shares : 0,
+                'share_count' => $shares, 'monthly_commitment' => (!$isFdScheme && in_array($scheme->code, ['SAVINGS','RD-MONTHLY'], true)) ? 500 * $shares : 0,
                 'principal' => $data['opening_deposit'], 'balance' => 0, 'custom_interest_rate' => $data['custom_interest_rate'] ?? null,
+                'interest_method' => $interestMethod,
                 'maturity_amount' => $maturityAmount,
                 'status' => 'pending', 'onboarding_status' => 'awaiting_review',
                 'opened_on' => $accountOpeningDate->toDateString(),
@@ -745,11 +795,63 @@ class AdminController extends Controller
     public function updateInterest(Request $request, int $id)
     {
         $this->permit($request, 'interest.manage');
-        $data = $request->validate(['custom_interest_rate' => 'nullable|numeric|min:0|max:30']);
-        $old = DB::table('accounts')->find($id);
-        DB::table('accounts')->where('id', $id)->update(['custom_interest_rate' => $data['custom_interest_rate'] ?? null, 'updated_at' => now()]);
-        $this->audit($request, 'account.interest_updated', 'account', $id, $old, $data);
-        return back()->with('ok', 'Account interest rate updated');
+        $data = $request->validate([
+            'custom_interest_rate' => 'nullable|numeric|min:0|max:30',
+            'interest_method' => 'nullable|in:simple,compound',
+        ]);
+        $old = DB::table('accounts')->join('schemes', 'schemes.id', '=', 'accounts.scheme_id')
+            ->where('accounts.id', $id)
+            ->select('accounts.*', 'schemes.type as scheme_type', 'schemes.annual_rate as scheme_rate', 'schemes.term_months')
+            ->firstOrFail();
+
+        $method = $data['interest_method'] ?? ($old->interest_method ?? 'simple');
+        $rate = array_key_exists('custom_interest_rate', $data) && $data['custom_interest_rate'] !== null && $data['custom_interest_rate'] !== ''
+            ? (float) $data['custom_interest_rate']
+            : (float) $old->scheme_rate;
+
+        $updates = [
+            'custom_interest_rate' => $data['custom_interest_rate'] ?? $old->custom_interest_rate,
+            'interest_method' => $method,
+            'updated_at' => now(),
+        ];
+
+        // Recalculate maturity amount if FD and tenure exists
+        if ($old->scheme_type === 'fd' && (float) $old->principal > 0 && $old->opened_on && $old->matures_on) {
+            $months = max(1, (int) round(Carbon::parse($old->opened_on)->diffInDays(Carbon::parse($old->matures_on)) / 30.4375));
+            $calc = DepositCalculator::calculateFd((float) $old->principal, $rate, $months, $old->opened_on, $method);
+            $updates['maturity_amount'] = $calc['maturity_amount'];
+        }
+
+        DB::table('accounts')->where('id', $id)->update($updates);
+        $this->audit($request, 'account.interest_updated', 'account', $id, $old, $updates);
+        return back()->with('ok', 'Account interest rate (' . $rate . '%) and method (' . ucfirst($method) . ') updated');
+    }
+
+    public function updateMemberInterest(Request $request, int $id)
+    {
+        $this->permit($request, 'interest.manage');
+        $data = $request->validate([
+            'interest_method' => 'required|in:simple,compound',
+            'default_interest_rate' => 'nullable|numeric|min:0|max:30',
+            'apply_to_accounts' => 'nullable|boolean',
+        ]);
+        $member = DB::table('members')->where('id', $id)->firstOrFail();
+        DB::table('members')->where('id', $id)->update([
+            'interest_method' => $data['interest_method'],
+            'default_interest_rate' => $data['default_interest_rate'] ?? null,
+            'updated_at' => now(),
+        ]);
+
+        if (!empty($data['apply_to_accounts'])) {
+            $accUpdates = ['interest_method' => $data['interest_method'], 'updated_at' => now()];
+            if (isset($data['default_interest_rate']) && $data['default_interest_rate'] !== null && $data['default_interest_rate'] !== '') {
+                $accUpdates['custom_interest_rate'] = (float) $data['default_interest_rate'];
+            }
+            DB::table('accounts')->where('member_id', $id)->where('status', 'active')->update($accUpdates);
+        }
+
+        $this->audit($request, 'member.interest_updated', 'member', $id, $member, $data);
+        return back()->with('ok', 'Customer interest settings updated (' . ucfirst($data['interest_method']) . ($data['default_interest_rate'] ? " @ {$data['default_interest_rate']}%" : '') . ').');
     }
 
     public function paymentDecision(Request $request, int $id)
@@ -859,22 +961,25 @@ class AdminController extends Controller
         $data = $request->validate([
             'account_id' => 'required|exists:accounts,id', 'direction' => 'required|in:credit,debit',
             'amount' => 'required|numeric|min:1', 'description' => 'required|string|max:255',
+            'transaction_date' => 'nullable|date',
         ]);
-        $account = DB::table('accounts')->where('id', $data['account_id'])->where('status', 'active')->lockForUpdate()->first();
-        abort_unless($account, 422, 'Only active accounts can receive transactions.');
-        abort_if($data['direction'] === 'debit' && (float) $data['amount'] > (float) $account->balance, 422, 'Insufficient account balance.');
-        DB::transaction(function () use ($request, $data, $account) {
-            $balance = (float) $account->balance + ($data['direction'] === 'credit' ? (float) $data['amount'] : -(float) $data['amount']);
-            DB::table('accounts')->where('id', $account->id)->update(['balance' => $balance, 'updated_at' => now()]);
-            $id = DB::table('ledger_entries')->insertGetId([
-                'reference' => (string) Str::uuid(), 'account_id' => $account->id, 'direction' => $data['direction'],
-                'amount' => $data['amount'], 'description' => $data['description'], 'status' => 'posted',
-                'created_by' => $request->user()->id, 'posted_at' => now(), 'created_at' => now(), 'updated_at' => now(),
-            ]);
-            $this->audit($request, 'transaction.posted', 'ledger_entry', $id, null, $data);
-        });
-        CreditScore::recalculate($account->member_id);
-        return back()->with('ok', 'Transaction posted');
+        try {
+            $result = TransactionManager::postAccountTransaction(
+                (int) $data['account_id'],
+                $data['direction'],
+                (float) $data['amount'],
+                $data['description'],
+                $request->user()->id,
+                $data['transaction_date'] ?? null
+            );
+            $this->audit($request, 'transaction.posted', 'ledger_entry', $result['ledger_id'], null, $data + $result);
+            $interestNote = ($result['interest_credited'] ?? 0) > 0
+                ? " Auto-" . ucfirst($result['interest_method']) . " Interest credited: ₹" . number_format($result['interest_credited'], 2) . " ({$result['interest_days']} days @ {$result['interest_rate']}%)."
+                : '';
+            return back()->with('ok', 'Transaction posted. Updated balance: ₹' . number_format($result['new_balance'], 2) . '.' . $interestNote);
+        } catch (\InvalidArgumentException $e) {
+            return back()->withErrors(['amount' => $e->getMessage()]);
+        }
     }
 
     public function loanDecision(Request $request, int $id)
@@ -883,6 +988,7 @@ class AdminController extends Controller
             'decision' => 'required|in:approved,rejected',
             'sanctioned_amount' => 'nullable|numeric|min:1',
             'annual_interest_rate' => 'nullable|numeric|min:0|max:36',
+            'interest_method' => 'nullable|in:simple,compound',
             'note' => 'required_if:decision,rejected|nullable|string|max:1000',
         ], [
             'note.required_if' => 'A rejection reason is mandatory when rejecting a loan application.',
@@ -890,12 +996,18 @@ class AdminController extends Controller
         $this->permit($request, $data['decision'] === 'approved' ? 'loan.approve' : 'loan.reject');
         $loan = DB::table('loan_applications')->where('id', $id)->firstOrFail();
         abort_unless(in_array($loan->status, ['submitted','under_review'], true), 409);
-        $savings = (float) DB::table('accounts')->where('member_id', $loan->member_id)->where('status', 'active')->sum('balance');
-        $maximum = round($savings * .85, 2);
+        $category = $loan->loan_category ?? 'member_loan';
         $sanctioned = $data['decision'] === 'approved' ? (float) ($data['sanctioned_amount'] ?? $loan->amount) : null;
-        abort_if($sanctioned !== null && $sanctioned > $maximum, 422, 'Sanctioned amount cannot exceed 85% of savings (₹'.number_format($maximum, 2).').');
+
+        if ($category === 'member_loan' && $loan->member_id && $loan->loan_type !== 'emergency') {
+            $savings = (float) DB::table('accounts')->where('member_id', $loan->member_id)->where('status', 'active')->sum('balance');
+            $maximum = round($savings * .85, 2);
+            abort_if($sanctioned !== null && $sanctioned > $maximum, 422, 'Sanctioned amount cannot exceed 85% of savings (₹'.number_format($maximum, 2).').');
+        }
+
         $after = [
             'status' => $data['decision'], 'sanctioned_amount' => $sanctioned,
+            'interest_method' => $data['interest_method'] ?? ($loan->interest_method ?? 'simple'),
             'decision_note' => $data['note'] ?? null, 'decided_by' => $request->user()->id,
             'decided_at' => now(), 'updated_at' => now(),
         ];
@@ -904,13 +1016,15 @@ class AdminController extends Controller
             $rate = (float)($data['annual_interest_rate'] ?? LoanSchedule::defaultRate($loan->loan_type));
             LoanSchedule::generate($id,$sanctioned,$rate);
         }
-        CreditScore::recalculate($loan->member_id);
-        MemberNotifier::send(MemberNotifier::memberUserId($loan->member_id),'loan_decision',
-            $data['decision']==='approved'?'Loan approved':'Loan rejected',
-            $data['decision']==='approved'
-                ? 'Loan '.$loan->application_no.' was approved for ₹'.number_format($sanctioned,2).'. Your EMI schedule is ready.'
-                : 'Loan '.$loan->application_no.' was rejected.'.(($data['note']??null)?' '.$data['note']:''),
-            'loan-decision-'.$id.'-'.$data['decision'],'/loan');
+        if ($loan->member_id) {
+            CreditScore::recalculate($loan->member_id);
+            MemberNotifier::send(MemberNotifier::memberUserId($loan->member_id),'loan_decision',
+                $data['decision']==='approved'?'Loan approved':'Loan rejected',
+                $data['decision']==='approved'
+                    ? 'Loan '.$loan->application_no.' was approved for ₹'.number_format($sanctioned,2).'. Your EMI schedule is ready.'
+                    : 'Loan '.$loan->application_no.' was rejected.'.(($data['note']??null)?' '.$data['note']:''),
+                'loan-decision-'.$id.'-'.$data['decision'],'/loan');
+        }
         $this->audit($request, 'loan.'.$data['decision'], 'loan_application', $id, $loan, $after);
         return back()->with('ok', 'Loan decision saved');
     }
@@ -947,7 +1061,7 @@ class AdminController extends Controller
             }
             if ($data['decision'] === 'accepted') {
                 ReceiptService::generate(
-                    $loan->member_id,
+                    $loan->member_id ? (int) $loan->member_id : null,
                     (float)$repayment->amount,
                     'emi_payment',
                     $repayment->payment_mode ?? 'bank',
@@ -955,16 +1069,20 @@ class AdminController extends Controller
                     $loan->id,
                     $repayment->reference,
                     "Repayment accepted. Principal: ₹{$allocation['principal']}, Interest: ₹{$allocation['interest']}, Penalty: ₹{$allocation['penalty']}",
-                    $request->user()->id
+                    $request->user()->id,
+                    null,
+                    $loan->borrower_name ?? null
                 );
             }
             return $allocation;
         });
-        CreditScore::recalculate($loan->member_id);
-        MemberNotifier::send(MemberNotifier::memberUserId($loan->member_id),'loan_repayment',
-            $data['decision']==='accepted'?'Repayment accepted':'Repayment rejected',
-            'Repayment '.$repayment->reference.' for ₹'.number_format($repayment->amount,2).' was '.$data['decision'].'.',
-            'repayment-'.$repayment->id.'-'.$data['decision'],'/loan');
+        if ($loan->member_id) {
+            CreditScore::recalculate($loan->member_id);
+            MemberNotifier::send(MemberNotifier::memberUserId($loan->member_id),'loan_repayment',
+                $data['decision']==='accepted'?'Repayment accepted':'Repayment rejected',
+                'Repayment '.$repayment->reference.' for ₹'.number_format($repayment->amount,2).' was '.$data['decision'].'.',
+                'repayment-'.$repayment->id.'-'.$data['decision'],'/loan');
+        }
         $this->audit($request,'loan.repayment_'.$data['decision'],'loan_repayment',$id,$repayment,$data);
         return back()->with('ok','Repayment decision saved');
     }
@@ -1053,12 +1171,14 @@ class AdminController extends Controller
         ]);
         $loan = DB::table('loan_applications')->where('id',$installment->loan_id)->first();
         $amount = (float)$data['penalty_amount'];
-        MemberNotifier::send(MemberNotifier::memberUserId($loan->member_id),'loan_fine',
-            $amount > 0 ? 'EMI fine updated' : 'EMI fine waived',
-            $amount > 0
-                ? 'A fine of ₹'.number_format($amount,2).' applies to installment '.$installment->installment_no.'. '.($data['note'] ?? '')
-                : 'The fine for installment '.$installment->installment_no.' was waived.',
-            'installment-fine-'.$id.'-'.now()->timestamp,'/loan');
+        if ($loan && $loan->member_id) {
+            MemberNotifier::send(MemberNotifier::memberUserId($loan->member_id),'loan_fine',
+                $amount > 0 ? 'EMI fine updated' : 'EMI fine waived',
+                $amount > 0
+                    ? 'A fine of ₹'.number_format($amount,2).' applies to installment '.$installment->installment_no.'. '.($data['note'] ?? '')
+                    : 'The fine for installment '.$installment->installment_no.' was waived.',
+                'installment-fine-'.$id.'-'.now()->timestamp,'/loan');
+        }
         $this->audit($request,'loan.fine_updated','loan_installment',$id,$before,$data);
         return back()->with('ok', $amount > 0 ? 'Custom EMI fine applied' : 'EMI fine waived');
     }
@@ -1312,28 +1432,29 @@ class AdminController extends Controller
                 ];
             })(),
             'loans' => (function () use ($from, $to, $memberId, $status, $minAmount, $maxAmount) {
-                $q = DB::table('loan_applications')->join('members', 'members.id', '=', 'loan_applications.member_id')
-                    ->join('users', 'users.id', '=', 'members.user_id')
+                $q = DB::table('loan_applications')->leftJoin('members', 'members.id', '=', 'loan_applications.member_id')
+                    ->leftJoin('users', 'users.id', '=', 'members.user_id')
                     ->when($from, fn($query) => $query->whereDate('loan_applications.created_at', '>=', $from))
                     ->when($to, fn($query) => $query->whereDate('loan_applications.created_at', '<=', $to))
                     ->when($memberId, fn($query) => $query->where('loan_applications.member_id', $memberId))
                     ->when($status && $status !== 'all', fn($query) => $query->where('loan_applications.status', $status))
                     ->when($minAmount, fn($query) => $query->where('loan_applications.amount', '>=', (float) $minAmount))
                     ->when($maxAmount, fn($query) => $query->where('loan_applications.amount', '<=', (float) $maxAmount))
-                    ->select('loan_applications.application_no', 'users.name', 'loan_applications.loan_type', 'loan_applications.emi_frequency',
+                    ->select('loan_applications.application_no', DB::raw("COALESCE(users.name, loan_applications.borrower_name) as name"), 'loan_applications.loan_category', 'loan_applications.loan_type', 'loan_applications.emi_frequency',
                         'loan_applications.amount', 'loan_applications.sanctioned_amount', 'loan_applications.outstanding_principal',
                         'loan_applications.annual_interest_rate', 'loan_applications.status', 'loan_applications.created_at')
                     ->orderBy('loan_applications.id')->get();
                 $tot = (float) $q->sum('outstanding_principal');
                 return [
-                    ['Application No', 'Member', 'Loan Type', 'EMI Freq', 'Requested (INR)', 'Sanctioned (INR)', 'Outstanding (INR)', 'Rate %', 'Status', 'Applied On'],
+                    ['Application No', 'Borrower', 'Category', 'Loan Type', 'EMI Freq', 'Requested (INR)', 'Sanctioned (INR)', 'Outstanding (INR)', 'Rate %', 'Status', 'Applied On'],
                     $q,
                     $tot
                 ];
             })(),
             'receipts' => (function () use ($from, $to, $memberId, $staffId, $paymentMode, $minAmount, $maxAmount) {
-                $q = DB::table('receipts')->join('members', 'members.id', '=', 'receipts.member_id')
-                    ->join('users', 'users.id', '=', 'members.user_id')
+                $q = DB::table('receipts')->leftJoin('members', 'members.id', '=', 'receipts.member_id')
+                    ->leftJoin('users', 'users.id', '=', 'members.user_id')
+                    ->leftJoin('loan_applications', 'loan_applications.id', '=', 'receipts.loan_id')
                     ->leftJoin('users as staff', 'staff.id', '=', 'receipts.issued_by')
                     ->when($from, fn($query) => $query->whereDate('receipts.created_at', '>=', $from))
                     ->when($to, fn($query) => $query->whereDate('receipts.created_at', '<=', $to))
@@ -1342,12 +1463,12 @@ class AdminController extends Controller
                     ->when($paymentMode && $paymentMode !== 'all', fn($query) => $query->where('receipts.payment_mode', $paymentMode))
                     ->when($minAmount, fn($query) => $query->where('receipts.amount', '>=', (float) $minAmount))
                     ->when($maxAmount, fn($query) => $query->where('receipts.amount', '<=', (float) $maxAmount))
-                    ->select('receipts.receipt_no', 'users.name as member_name', 'receipts.category', 'receipts.payment_mode',
+                    ->select('receipts.receipt_no', DB::raw("COALESCE(users.name, loan_applications.borrower_name, receipts.payer_name) as member_name"), 'receipts.category', 'receipts.payment_mode',
                         'receipts.amount', 'receipts.transaction_reference', 'receipts.created_at', 'staff.name as issued_by_name')
                     ->orderByDesc('receipts.id')->get();
                 $tot = (float) $q->sum('amount');
                 return [
-                    ['Receipt No', 'Member', 'Category', 'Mode', 'Amount (INR)', 'Reference', 'Date & Time', 'Issued By'],
+                    ['Receipt No', 'Borrower / Member', 'Category', 'Mode', 'Amount (INR)', 'Reference', 'Date & Time', 'Issued By'],
                     $q,
                     $tot
                 ];
@@ -1459,11 +1580,20 @@ class AdminController extends Controller
     {
         $this->staff($request);
         $validator = Validator::make($request->all(), [
-            'member_id' => 'required|exists:members,id',
+            'loan_category' => 'nullable|in:member_loan,additional_loan,non_member_loan',
+            'member_id' => 'nullable|required_unless:loan_category,non_member_loan|exists:members,id',
+            'borrower_name' => 'nullable|required_if:loan_category,non_member_loan|string|max:150',
+            'borrower_phone' => ['nullable', 'required_if:loan_category,non_member_loan', 'regex:/^[6-9][0-9]{9}$/'],
+            'borrower_address' => 'nullable|required_if:loan_category,non_member_loan|string|max:1000',
+            'borrower_aadhaar' => 'nullable|digits:12',
+            'borrower_pan' => ['nullable', 'regex:/^[A-Z]{5}[0-9]{4}[A-Z]$/'],
+            'borrower_occupation' => 'nullable|string|max:120',
+            'monthly_income' => 'nullable|numeric|min:0',
             'loan_type' => 'required|in:personal,business,emergency',
             'amount' => 'required|numeric|min:1000',
             'tenure_months' => 'required|integer|min:1|max:120',
             'emi_frequency' => 'nullable|in:daily,weekly,monthly',
+            'interest_method' => 'nullable|in:simple,compound',
             'purpose' => 'required|string|max:1000',
             'guarantor_name' => 'nullable|string|max:150',
             'guarantor_phone' => 'nullable|string|max:30',
@@ -1471,16 +1601,35 @@ class AdminController extends Controller
             'document' => 'nullable|file|mimes:pdf,jpg,jpeg,png|max:5120',
         ]);
         if ($validator->fails()) {
-            return redirect('/admin#loans')->withErrors($validator, 'loanApply')->withInput();
+            return redirect('/admin#loan-apply')->withErrors($validator, 'loanApply')->withInput();
         }
         $data = $validator->validated();
+        $category = $data['loan_category'] ?? 'member_loan';
+        $memberId = $category === 'non_member_loan' ? null : (int) $data['member_id'];
 
-        $savings = (float) DB::table('accounts')->where('member_id', $data['member_id'])->where('status', 'active')->sum('balance');
-        $maximumOffer = round($savings * 0.85, 2);
-        if ($data['loan_type'] !== 'emergency' && (float) $data['amount'] > $maximumOffer) {
-            return redirect('/admin#loans')->withErrors([
-                'amount' => 'Requested loan amount cannot exceed ₹' . number_format($maximumOffer, 2) . ' (85% of active savings of ₹' . number_format($savings, 2) . ').',
-            ], 'loanApply')->withInput();
+        $score = null;
+        if ($memberId !== null) {
+            $savings = (float) DB::table('accounts')->where('member_id', $memberId)->where('status', 'active')->sum('balance');
+            $maximumOffer = round($savings * 0.85, 2);
+            // Auto-promote to additional_loan if member already has an active loan and staff chose additional_loan or member already holds a loan
+            $hasExistingLoan = DB::table('loan_applications')->where('member_id', $memberId)
+                ->whereIn('status', ['submitted', 'under_review', 'approved', 'disbursed'])->exists();
+            if ($category === 'member_loan' && $hasExistingLoan) {
+                $category = 'additional_loan';
+            }
+
+            if ($category === 'member_loan' && $data['loan_type'] !== 'emergency' && (float) $data['amount'] > $maximumOffer) {
+                return redirect('/admin#loan-apply')->withErrors([
+                    'amount' => 'Requested member loan amount cannot exceed ₹' . number_format($maximumOffer, 2) . ' (85% of active savings of ₹' . number_format($savings, 2) . '). Switch category to Additional Loan if committee approval applies.',
+                ], 'loanApply')->withInput();
+            }
+            $score = CreditScore::recalculate($memberId);
+        } else {
+            if (empty($data['guarantor_name'])) {
+                return redirect('/admin#loan-apply')->withErrors([
+                    'guarantor_name' => 'Guarantor full name is required for Non-Member Loans.',
+                ], 'loanApply')->withInput();
+            }
         }
 
         $docPath = null;
@@ -1489,15 +1638,22 @@ class AdminController extends Controller
         }
 
         $appNo = SequenceService::nextLoanApplicationNo();
-        $score = CreditScore::recalculate((int)$data['member_id']);
 
         $id = DB::table('loan_applications')->insertGetId([
             'application_no' => $appNo,
-            'member_id' => $data['member_id'],
+            'member_id' => $memberId,
+            'borrower_name' => $category === 'non_member_loan' ? $data['borrower_name'] : null,
+            'borrower_phone' => $category === 'non_member_loan' ? $data['borrower_phone'] : null,
+            'borrower_address' => $category === 'non_member_loan' ? $data['borrower_address'] : null,
+            'borrower_aadhaar' => $category === 'non_member_loan' ? ($data['borrower_aadhaar'] ?? null) : null,
+            'borrower_pan' => $category === 'non_member_loan' && !empty($data['borrower_pan']) ? strtoupper($data['borrower_pan']) : null,
+            'borrower_occupation' => $category === 'non_member_loan' ? ($data['borrower_occupation'] ?? null) : null,
+            'loan_category' => $category,
             'loan_type' => $data['loan_type'],
             'emi_frequency' => $data['emi_frequency'] ?? 'monthly',
+            'interest_method' => $data['interest_method'] ?? 'simple',
             'amount' => $data['amount'],
-            'monthly_income' => 0,
+            'monthly_income' => (float) ($data['monthly_income'] ?? 0),
             'tenure_months' => $data['tenure_months'],
             'purpose' => $data['purpose'],
             'guarantor_name' => $data['guarantor_name'] ?? null,
@@ -1510,8 +1666,13 @@ class AdminController extends Controller
             'updated_at' => now(),
         ]);
 
-        $this->audit($request, 'loan.applied', 'loan_application', $id, null, $data);
-        return back()->with('ok', "Loan application {$appNo} submitted successfully. Initial status: Pending verification.");
+        $this->audit($request, 'loan.applied', 'loan_application', $id, null, $data + ['loan_category' => $category]);
+        $catLabel = match ($category) {
+            'additional_loan' => 'Additional Loan',
+            'non_member_loan' => 'Non-Member Loan',
+            default => 'Member Loan',
+        };
+        return back()->with('ok', "{$catLabel} application {$appNo} submitted successfully. Initial status: Pending verification.");
     }
 
     public function verifyLoanApplication(Request $request, int $id)
@@ -1545,7 +1706,7 @@ class AdminController extends Controller
         $this->staff($request);
         $inst = DB::table('loan_installments')
             ->join('loan_applications', 'loan_applications.id', '=', 'loan_installments.loan_id')
-            ->join('members', 'members.id', '=', 'loan_applications.member_id')
+            ->leftJoin('members', 'members.id', '=', 'loan_applications.member_id')
             ->where('loan_installments.id', $id)
             ->select('loan_installments.*', 'loan_applications.application_no', 'members.user_id')
             ->firstOrFail();
@@ -1553,17 +1714,49 @@ class AdminController extends Controller
         $days = Carbon::parse($inst->due_on)->isPast() ? Carbon::parse($inst->due_on)->diffInDays(today()) : 0;
         $totalOutstanding = (float)$inst->principal_due + (float)$inst->interest_due + (float)$inst->penalty_due - (float)$inst->paid_amount;
 
-        MemberNotifier::send(
-            $inst->user_id,
-            'loan_overdue',
-            'Overdue EMI Reminder',
-            "Your loan {$inst->application_no} installment #{$inst->installment_no} of ₹" . number_format($totalOutstanding, 2) . " is {$days} days overdue. Please pay at your earliest to avoid additional penalty.",
-            'emi-reminder-' . $id . '-' . time(),
-            '/loan'
-        );
+        if ($inst->user_id) {
+            MemberNotifier::send(
+                $inst->user_id,
+                'loan_overdue',
+                'Overdue EMI Reminder',
+                "Your loan {$inst->application_no} installment #{$inst->installment_no} of ₹" . number_format($totalOutstanding, 2) . " is {$days} days overdue. Please pay at your earliest to avoid additional penalty.",
+                'emi-reminder-' . $id . '-' . time(),
+                '/loan'
+            );
+        }
 
         $this->audit($request, 'emi.reminder_sent', 'loan_installment', $id);
-        return back()->with('ok', "App push notification reminder sent for installment #{$inst->installment_no}.");
+        return back()->with('ok', $inst->user_id
+            ? "App push notification reminder sent for installment #{$inst->installment_no}."
+            : "Non-member borrower reminder logged for installment #{$inst->installment_no} (use WhatsApp/SMS for direct alert).");
+    }
+
+    public function printLoanDocument(Request $request, int $id)
+    {
+        $this->staff($request);
+        $loan = DB::table('loan_applications')
+            ->leftJoin('members', 'members.id', '=', 'loan_applications.member_id')
+            ->leftJoin('users', 'users.id', '=', 'members.user_id')
+            ->leftJoin('users as verifier', 'verifier.id', '=', 'loan_applications.verified_by')
+            ->leftJoin('users as decider', 'decider.id', '=', 'loan_applications.decided_by')
+            ->where('loan_applications.id', $id)
+            ->select(
+                'loan_applications.*',
+                DB::raw("COALESCE(users.name, loan_applications.borrower_name) as borrower_display_name"),
+                DB::raw("COALESCE(users.phone, loan_applications.borrower_phone) as borrower_display_phone"),
+                DB::raw("COALESCE(members.address, loan_applications.borrower_address) as borrower_display_address"),
+                DB::raw("COALESCE(members.occupation, loan_applications.borrower_occupation) as borrower_display_occupation"),
+                DB::raw("COALESCE(members.member_no, 'NON-MEMBER') as member_no"),
+                'verifier.name as verifier_name',
+                'decider.name as decider_name'
+            )
+            ->firstOrFail();
+
+        $installments = DB::table('loan_installments')->where('loan_id', $id)->orderBy('installment_no')->get();
+        $repayments = DB::table('loan_repayments')->where('loan_id', $id)->orderByDesc('id')->get();
+        $societyName = DB::table('society_settings')->where('key', 'payee_name')->value('value') ?? 'Mahamilon Society';
+
+        return view('admin.loan-document', compact('loan', 'installments', 'repayments', 'societyName'));
     }
 
     public function downloadLoanDocument(Request $request, int $id)
@@ -1737,7 +1930,10 @@ class AdminController extends Controller
             $data['deposit_date'] ?? null
         );
         $this->audit($request, 'deposit.recorded', 'account', $data['account_id'], null, $result);
-        return back()->with('ok', "Deposit of ₹" . number_format($data['amount'], 2) . " recorded. Receipt No: {$result['receipt_no']}");
+        $interestMsg = ($result['interest_credited'] ?? 0) > 0
+            ? " Auto-" . ucfirst($result['interest_method'] ?? 'simple') . " Interest credited: ₹" . number_format($result['interest_credited'], 2) . "."
+            : '';
+        return back()->with('ok', "Deposit of ₹" . number_format($data['amount'], 2) . " recorded.{$interestMsg} Receipt No: {$result['receipt_no']}");
     }
 
     public function updateTransaction(Request $request, int $id)
@@ -1945,7 +2141,10 @@ class AdminController extends Controller
                 $data['withdrawal_date'] ?? null
             );
             $this->audit($request, 'withdrawal.recorded', 'account', $data['account_id'], null, $result);
-            return back()->with('ok', "Withdrawal of ₹" . number_format($data['amount'], 2) . " debited. Receipt No: {$result['receipt_no']}");
+            $interestMsg = ($result['interest_credited'] ?? 0) > 0
+                ? " Auto-" . ucfirst($result['interest_method'] ?? 'simple') . " Interest credited: ₹" . number_format($result['interest_credited'], 2) . "."
+                : '';
+            return back()->with('ok', "Withdrawal of ₹" . number_format($data['amount'], 2) . " debited.{$interestMsg} Receipt No: {$result['receipt_no']}");
         } catch (\InvalidArgumentException $e) {
             return back()->withErrors(['amount' => $e->getMessage()]);
         }
@@ -1999,6 +2198,7 @@ class AdminController extends Controller
             'scheme_id' => 'required|exists:schemes,id',
             'principal' => 'required|numeric|min:1000',
             'annual_rate' => 'required|numeric|min:1|max:30',
+            'interest_method' => 'nullable|in:simple,compound',
             'tenure_months' => 'required|integer|min:1|max:120',
             'payment_mode' => 'required|in:cash,bank,upi',
             'bank_account_id' => 'nullable|exists:bank_accounts,id',
@@ -2013,7 +2213,8 @@ class AdminController extends Controller
             $data['payment_mode'],
             isset($data['bank_account_id']) ? (int) $data['bank_account_id'] : null,
             $data['opening_date'] ?? null,
-            $request->user()->id
+            $request->user()->id,
+            $data['interest_method'] ?? null
         );
         $this->audit($request, 'fd.created', 'account', $result['account_id'], null, $result);
         return back()->with('ok', "Fixed Deposit created ({$result['certificate_no']}). Maturity: ₹" . number_format($result['maturity_amount'], 2));
@@ -2030,6 +2231,7 @@ class AdminController extends Controller
             'scheme_id' => 'required|exists:schemes,id',
             'monthly_amount' => 'required|numeric|min:' . ($isDaily ? '10' : '100'),
             'annual_rate' => 'required|numeric|min:1|max:30',
+            'interest_method' => 'nullable|in:simple,compound',
             'tenure_months' => 'required|integer|min:1|max:' . ($isDaily ? '1000' : '120'),
             'payment_mode' => 'required|in:cash,bank,upi',
             'bank_account_id' => 'nullable|exists:bank_accounts,id',
@@ -2046,7 +2248,8 @@ class AdminController extends Controller
             $data['start_date'] ?? null,
             $request->user()->id,
             $scheme->deposit_frequency,
-            $isDaily ? (int) $data['tenure_months'] : null
+            $isDaily ? (int) $data['tenure_months'] : null,
+            $data['interest_method'] ?? null
         );
         $this->audit($request, 'rd.created', 'account', $result['account_id'], null, $result);
         $unit = $isDaily ? 'days' : 'months';
@@ -2069,7 +2272,10 @@ class AdminController extends Controller
             $data['payment_date'] ?? null
         );
         $this->audit($request, 'rd.installment_paid', 'rd_installment', $id, null, $result);
-        return back()->with('ok', "RD Installment collected. Receipt No: {$result['receipt_no']}");
+        $interestMsg = ($result['interest_credited'] ?? 0) > 0
+            ? " Auto-" . ucfirst($result['interest_method'] ?? 'simple') . " Interest credited: ₹" . number_format($result['interest_credited'], 2) . "."
+            : '';
+        return back()->with('ok', "RD Installment collected.{$interestMsg} Receipt No: {$result['receipt_no']}");
     }
 
     public function payRdAdvance(Request $request, int $id)
@@ -2090,7 +2296,10 @@ class AdminController extends Controller
             $data['payment_date'] ?? null
         );
         $this->audit($request, 'rd.advance_paid', 'account', $id, null, $result);
-        return back()->with('ok', "RD Collection recorded for {$result['count']} installments ({$result['range']}). Total Paid: ₹" . number_format($result['total_amount'], 2) . ". Receipt No: {$result['receipt_no']}");
+        $interestMsg = ($result['interest_credited'] ?? 0) > 0
+            ? " Auto-" . ucfirst($result['interest_method'] ?? 'simple') . " Interest credited: ₹" . number_format($result['interest_credited'], 2) . "."
+            : '';
+        return back()->with('ok', "RD Collection recorded for {$result['count']} installments ({$result['range']}). Total Paid: ₹" . number_format($result['total_amount'], 2) . ".{$interestMsg} Receipt No: {$result['receipt_no']}");
     }
 
     public function getRdSchedule(int $id)
@@ -2388,7 +2597,7 @@ class AdminController extends Controller
         DB::transaction(function () use ($receipt, $request, $id) {
             if ($receipt->account_id) {
                 $amount = (float) $receipt->amount;
-                if (in_array($receipt->purpose, ['deposit', 'opening_deposit', 'fd_deposit', 'rd_installment'], true)) {
+                if (in_array($receipt->category, ['deposit', 'opening_deposit', 'account_opening_deposit', 'fd_deposit', 'rd_installment'], true)) {
                     DB::table('accounts')->where('id', $receipt->account_id)->decrement('balance', min((float)DB::table('accounts')->where('id', $receipt->account_id)->value('balance'), $amount), ['updated_at' => now()]);
                 }
             }

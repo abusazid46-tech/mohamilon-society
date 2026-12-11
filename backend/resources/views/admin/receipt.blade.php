@@ -43,20 +43,7 @@
 <div class="container">
     <div class="header">
         <div class="header-brand">
-            <!-- Official Society Emblem Logo -->
-            <svg width="48" height="48" viewBox="0 0 200 200" xmlns="http://www.w3.org/2000/svg" style="flex-shrink:0">
-                <circle cx="100" cy="100" r="95" fill="#082352" stroke="#f8d675" stroke-width="4"/>
-                <circle cx="100" cy="100" r="88" fill="none" stroke="#ffffff" stroke-width="1" stroke-dasharray="3,3" opacity="0.6"/>
-                <g transform="translate(100, 100)">
-                    <path d="M 0 -38 C 24 -38 32 -30 32 -14 C 32 16 0 34 0 38 C 0 34 -32 16 -32 -14 C -32 -30 -24 -38 0 -38 Z" fill="#092f6d" stroke="#f8d675" stroke-width="2.5"/>
-                    <path d="M 0 -24 L 0 16 M -18 -14 L 18 -14" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/>
-                    <path d="M -18 -14 L -23 -4 L -13 -4 Z" fill="none" stroke="#f8d675" stroke-width="1.5"/>
-                    <path d="M -26 -4 C -26 0 -10 0 -10 -4 Z" fill="#f8d675"/>
-                    <path d="M 18 -14 L 13 -4 L 23 -4 Z" fill="none" stroke="#f8d675" stroke-width="1.5"/>
-                    <path d="M 10 -4 C 10 0 26 0 26 -4 Z" fill="#f8d675"/>
-                    <text x="0" y="24" fill="#ffffff" font-size="10" font-family="Inter, system-ui, sans-serif" font-weight="800" text-anchor="middle" letter-spacing="1.2">MMS</text>
-                </g>
-            </svg>
+            @include('partials.society-logo', ['size' => 50])
             <div>
                 <h1>Mahamilon Society</h1>
                 <p>Official Society Payment Receipt</p>

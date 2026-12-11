@@ -903,9 +903,9 @@
                         <label style="font-size: 11.5px; font-weight: 700; color: #475569; display: block; margin-bottom: 5px;">
                             Account Type / Scheme <span style="color:#dc2626">*</span>
                         </label>
-                        <select name="scheme_id" required style="width: 100%; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; background: white;">
+                        <select name="scheme_id" id="customerCreateSchemeSelect" onchange="onCustomerCreateSchemeChange()" required style="width: 100%; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; background: white;">
                             @foreach($schemes as $s)
-                                <option value="{{ $s->id }}" @selected(old('scheme_id') == $s->id)>{{ $s->name }} ({{ strtoupper($s->type) }})</option>
+                                <option value="{{ $s->id }}" data-type="{{ $s->type }}" data-min="{{ $s->minimum_amount }}" data-rate="{{ $s->annual_rate }}" @selected(old('scheme_id') == $s->id)>{{ $s->name }} ({{ strtoupper($s->type) }})</option>
                             @endforeach
                         </select>
                         @error('scheme_id')
@@ -913,11 +913,12 @@
                         @enderror
                     </div>
 
-                    <div>
+                    <div id="customerCreateShareBox">
                         <label style="font-size: 11.5px; font-weight: 700; color: #475569; display: block; margin-bottom: 5px;">
-                            Allotment of Shares <span style="color:#dc2626">*</span>
+                            Allotment of Shares <span id="customerCreateShareReq" style="color:#dc2626">*</span>
                         </label>
                         <input name="share_count" id="customerCreateShareCount" type="number" min="1" max="100" value="{{ old('share_count', 1) }}" oninput="calcCustomerCreateDeposit()" required style="width: 100%; padding: 9px 12px; border: 1px solid {{ $errors->has('share_count') ? '#dc2626' : '#cbd5e1' }}; border-radius: 6px; font-size: 13px; font-weight: 700;">
+                        <span id="customerCreateShareFdHint" style="display:none; font-size: 10.5px; color: #b45309; font-weight: 700; margin-top: 3px;">Disabled for Fixed Deposit (No share allotment)</span>
                         @error('share_count')
                             <span style="font-size: 11px; color: #dc2626; font-weight: 700; margin-top: 3px; display: block;"><i class="bi bi-exclamation-circle-fill"></i> {{ $message }}</span>
                         @enderror
@@ -980,7 +981,7 @@
                         <button type="button" onclick="setCreateAccountTenure(120, 'months', this)" class="tenure-pill-btn" style="padding: 4px 10px; font-size: 11px; font-weight: 700; border-radius: 999px; border: 1px solid #14b8a6; background: white; color: #0f766e; cursor: pointer;">10 Years (120 Mo)</button>
                     </div>
 
-                    <div style="display: grid; grid-template-columns: 1.2fr 1fr 1.4fr; gap: 14px; align-items: flex-start;">
+                    <div style="display: grid; grid-template-columns: 1.2fr 0.9fr 0.9fr 1.2fr; gap: 12px; align-items: flex-start;">
                         <div>
                             <label style="font-size: 11.5px; font-weight: 700; color: #134e4a; display: block; margin-bottom: 5px;">
                                 Deposit Tenure Duration <span style="color:#dc2626">*</span>
@@ -1002,6 +1003,17 @@
                             </label>
                             <input name="custom_interest_rate" id="createAccountCustomRate" type="number" step=".01" min="0" max="30" value="{{ old('custom_interest_rate') }}" placeholder="Default Plan Rate" oninput="updateCreateAccountMaturity()" style="width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; background: white;">
                             <span style="font-size: 10.5px; color: #64748b; margin-top: 3px; display: block;">Leave blank for scheme rate</span>
+                        </div>
+
+                        <div>
+                            <label style="font-size: 11.5px; font-weight: 700; color: #134e4a; display: block; margin-bottom: 5px;">
+                                Interest Method <span style="color:#dc2626">*</span>
+                            </label>
+                            <select name="interest_method" id="createAccountInterestMethod" style="width: 100%; padding: 8px 10px; border: 1.5px solid #14b8a6; border-radius: 6px; font-size: 13px; font-weight: 700; background: white; color: #0f172a;">
+                                <option value="simple" @selected(old('interest_method', 'simple') === 'simple')>Simple Interest</option>
+                                <option value="compound" @selected(old('interest_method') === 'compound')>Compound Interest</option>
+                            </select>
+                            <span style="font-size: 10.5px; color: #0f766e; margin-top: 3px; display: block;">Customer-wise interest mode</span>
                         </div>
 
                         <div>
@@ -2179,11 +2191,13 @@
                     <div class="row">
                         <div class="field"><label>FD Principal (&#8377;)</label><input name="principal" type="number" min="1000" step=".01" value="20000" required></div>
                         <div class="field"><label>Annual Rate (%)</label><input name="annual_rate" type="number" min="1" max="30" step=".1" value="8.0" required></div>
+                        <div class="field"><label>Interest Method</label><select name="interest_method"><option value="simple">Simple Interest</option><option value="compound">Compound Interest</option></select></div>
                     </div>
                     <div class="row">
                         <div class="field"><label>Tenure (Months)</label><input name="tenure_months" type="number" min="1" max="120" value="12" required></div>
                         <div class="field"><label>Payment Mode</label><select name="payment_mode"><option value="cash">Cash</option><option value="bank">Bank</option><option value="upi">UPI</option></select></div>
                     </div>
+                    <small class="muted" style="display:block;margin-bottom:6px;color:#b45309;"><i class="bi bi-info-circle"></i> Fixed Deposit accounts do not allot society shares (Opening Deposit Amount only).</small>
                     <button class="success" style="margin-top:8px">Open FD Account</button>
                 </form>
             </div>
@@ -2208,6 +2222,10 @@
                         <div class="field">
                             <label>Annual Rate (%)</label>
                             <input name="annual_rate" id="rd-rate-input" type="number" min="1" max="30" step=".1" value="9.0" required>
+                        </div>
+                        <div class="field">
+                            <label>Interest Method</label>
+                            <select name="interest_method"><option value="simple">Simple Interest</option><option value="compound">Compound Interest</option></select>
                         </div>
                     </div>
                     <div class="row">
@@ -2238,7 +2256,7 @@
             <td><b>{{$fd->certificate_no ?: 'FD-N/A'}}</b><br><small class="muted">{{$fd->account_no}}</small></td>
             <td>{{$fd->name}}<br><small class="muted">{{$fd->member_no}}</small></td>
             <td>&#8377;{{number_format($fd->principal,2)}}</td>
-            <td>{{$fd->annual_rate}}% p.a.</td>
+            <td>{{ number_format((float)($fd->custom_interest_rate ?: $fd->annual_rate), 2) }}% p.a.<br><small class="badge" style="font-size:9.5px;background:#e0f2fe;color:#0369a1;">{{ ucfirst($fd->interest_method ?? 'simple') }}</small></td>
             <td>{{$fd->matures_on}}</td>
             <td><b>&#8377;{{number_format($fd->maturity_amount ?: $fd->balance,2)}}</b></td>
             <td>
@@ -2352,10 +2370,11 @@
             </div>
             <h3>Account details</h3>
             <div class="row">
-                <div class="field"><label>Account plan</label><select name="scheme_id" id="adminSchemeSelect" onchange="calcAdminAccountDeposit()" required>@foreach($schemes as $s)<option value="{{$s->id}}" data-type="{{$s->type}}" @selected((string)old('scheme_id')===(string)$s->id)>{{$s->name}} ({{$s->annual_rate}}%)</option>@endforeach</select></div>
-                <div class="field"><label>Shares (&#8377;500 each)</label><input name="share_count" id="adminAccountShareCount" type="number" value="{{old('share_count',1)}}" min="1" max="100" oninput="calcAdminAccountDeposit()"></div>
+                <div class="field"><label>Account plan</label><select name="scheme_id" id="adminSchemeSelect" onchange="calcAdminAccountDeposit()" required>@foreach($schemes as $s)<option value="{{$s->id}}" data-type="{{$s->type}}" data-min="{{$s->minimum_amount}}" @selected((string)old('scheme_id')===(string)$s->id)>{{$s->name}} ({{$s->annual_rate}}%)</option>@endforeach</select></div>
+                <div class="field" id="adminAccountShareWrap"><label>Shares (&#8377;500 each)</label><input name="share_count" id="adminAccountShareCount" type="number" value="{{old('share_count',1)}}" min="1" max="100" oninput="calcAdminAccountDeposit()"><small id="adminAccountShareFdNote" class="muted" style="display:none;color:#b45309;font-size:10.5px;">Disabled for FD (No share allotment)</small></div>
                 <div class="field"><label>Opening amount (&#8377;)</label><input name="opening_deposit" id="adminAccountOpeningDeposit" value="{{old('opening_deposit', 500)}}" type="number" min="500" step="10" required></div>
                 <div class="field"><label>Custom interest % (optional)</label><input name="custom_interest_rate" value="{{old('custom_interest_rate')}}" type="number" step=".001" min="0" max="30" placeholder="Blank = plan rate"></div>
+                <div class="field"><label>Interest method</label><select name="interest_method"><option value="simple" @selected(old('interest_method','simple')==='simple')>Simple Interest</option><option value="compound" @selected(old('interest_method')==='compound')>Compound Interest</option></select></div>
                 <div class="field"><label>Deposit Tenure (Months)</label><input name="tenure_months" type="number" min="1" max="600" value="{{old('tenure_months', 12)}}" placeholder="e.g. 12, 24, 36, 60"></div>
                 <div class="field"><label>Maturity Date (optional)</label><input name="maturity_date" type="date" value="{{old('maturity_date')}}"></div>
                 <button id="admin-account-submit" data-existing-label="{{$can('account.approve')?'Create account & request payment':'Submit for approval'}}" data-new-label="Create applicant & account request">{{$defaultMemberSource==='new'?'Create applicant & account request':($can('account.approve')?'Create account & request payment':'Submit for approval')}}</button>
@@ -2388,9 +2407,16 @@
 
         <h3>Account requests and active accounts</h3>
         <table><thead><tr style="background:#0284c7;color:white;"><th style="color:white;">Member / account</th><th style="color:white;">Plan</th><th style="color:white;">Amount / shares</th><th style="color:white;">Interest</th><th style="color:white;">Workflow</th><th style="color:white;">Actions</th></tr></thead><tbody id="accountsTableBody">
-        @foreach($accounts as $a)<tr class="account-row" data-search="{{ strtolower($a->name . ' ' . $a->member_no . ' ' . $a->account_no . ' ' . $a->scheme_name . ' ' . $a->status . ' ' . $a->onboarding_status) }}"><td><b>{{$a->name}}</b><br>{{$a->member_no}} · {{$a->account_no}}</td><td>{{$a->scheme_name}}</td><td>&#8377;{{number_format($a->principal,2)}}<br>{{$a->share_count}} share(s)</td><td>
-            @if($can('interest.manage'))<form method="post" action="/admin/accounts/{{$a->id}}/interest">@csrf<input name="custom_interest_rate" value="{{$a->custom_interest_rate}}" type="number" step=".001" min="0" max="30" style="width:85px" placeholder="{{$a->annual_rate}}"><button>Save</button></form>
-            @else {{$a->effective_interest_rate}}% @endif
+        @foreach($accounts as $a)<tr class="account-row" data-search="{{ strtolower($a->name . ' ' . $a->member_no . ' ' . $a->account_no . ' ' . $a->scheme_name . ' ' . $a->status . ' ' . $a->onboarding_status) }}"><td><b>{{$a->name}}</b><br>{{$a->member_no}} · {{$a->account_no}}</td><td>{{$a->scheme_name}}</td><td>&#8377;{{number_format($a->principal,2)}}<br>{{ ($a->scheme_type ?? '') === 'fd' ? 'No Shares (FD)' : ($a->share_count . ' share(s)') }}</td><td>
+            @if($can('interest.manage'))<form method="post" action="/admin/accounts/{{$a->id}}/interest" style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">@csrf
+                <input name="custom_interest_rate" value="{{$a->custom_interest_rate}}" type="number" step=".001" min="0" max="30" style="width:72px;padding:3px 6px;font-size:11.5px" placeholder="{{$a->annual_rate}}" title="Interest Rate (%)">
+                <select name="interest_method" style="padding:3px 6px;font-size:11.5px" title="Interest Calculation Method">
+                    <option value="simple" @selected(($a->effective_interest_method ?? 'simple') === 'simple')>Simple</option>
+                    <option value="compound" @selected(($a->effective_interest_method ?? 'simple') === 'compound')>Compound</option>
+                </select>
+                <button style="padding:3px 8px;font-size:11px">Save</button>
+            </form>
+            @else {{$a->effective_interest_rate}}% ({{ ucfirst($a->effective_interest_method ?? 'simple') }}) @endif
         </td><td><span class="badge {{$a->status}}">{{$a->status}}</span><br>{{str_replace('_',' ',$a->onboarding_status)}}</td><td>
             @if($a->onboarding_status==='awaiting_review')
                 @if($can('account.approve'))<form method="post" action="/admin/accounts/{{$a->id}}/decision" style="display:inline">@csrf<input type="hidden" name="decision" value="approve"><button class="success">Approve & request payment</button></form>@endif
@@ -2644,11 +2670,15 @@
     <section id="transactions" class="card section">
         <h2>Accounts and transactions</h2>
         @if($can('transaction.create'))
+        <div style="background:#f0fdf4;border:1px solid #86efac;border-radius:8px;padding:10px 14px;margin-bottom:12px;font-size:12px;color:#166534;">
+            <i class="bi bi-calculator-fill"></i> <b>Automatic Interest Engine Active:</b> Posting a transaction automatically calculates &amp; credits accrued period interest using the account's configured rate and calculation method (<b>Simple</b> or <b>Compound</b>).
+        </div>
         <h3>Post account transaction</h3>
         <form method="post" action="/admin/transactions" class="row">@csrf
-            <div class="field"><label>Active account</label><select name="account_id">@foreach($accounts->where('status','active') as $a)<option value="{{$a->id}}">{{$a->account_no}} — {{$a->name}} (&#8377;{{$a->balance}})</option>@endforeach</select></div>
+            <div class="field"><label>Active account</label><select name="account_id">@foreach($accounts->where('status','active') as $a)<option value="{{$a->id}}">{{$a->account_no}} — {{$a->name}} (&#8377;{{$a->balance}} · {{$a->effective_interest_rate}}% {{ ucfirst($a->effective_interest_method ?? 'simple') }})</option>@endforeach</select></div>
             <div class="field"><label>Direction</label><select name="direction"><option value="credit">Credit / deposit</option><option value="debit">Debit / withdrawal</option></select></div>
             <div class="field"><label>Amount</label><input name="amount" type="number" min="1" step=".01" required></div>
+            <div class="field"><label>Transaction Date</label><input name="transaction_date" type="date" value="{{ date('Y-m-d') }}"></div>
             <div class="field"><label>Description</label><input name="description" maxlength="255" required></div><button>Post transaction</button>
         </form>
         @endif
@@ -3088,18 +3118,42 @@
         <form method="post" action="/admin/loans/apply" enctype="multipart/form-data" id="loanApplyMainForm">
             @csrf
 
-            <!-- Card 1: Loan Options & Schemes (Matching Screenshot) -->
+            <!-- Card 1: Loan Category, Options & Schemes -->
             <div style="border: 1px solid #cbd5e1; border-radius: 8px; padding: 20px; background: white; margin-bottom: 22px; box-shadow: 0 1px 3px rgba(0,0,0,0.04);">
                 <div style="border-bottom: 2px solid #0284c7; padding-bottom: 6px; margin-bottom: 18px;">
-                    <h3 style="font-size: 16px; font-weight: 800; color: #0f172a; margin: 0;">Loan Options & Schemes</h3>
+                    <h3 style="font-size: 16px; font-weight: 800; color: #0f172a; margin: 0;">Loan Category, Options &amp; Schemes</h3>
                 </div>
 
-                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px;">
+                <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 16px;">
+                    <label style="border: 1.5px solid #cbd5e1; border-radius: 8px; padding: 10px 12px; cursor: pointer; display: flex; gap: 8px; align-items: flex-start; background: #f8fafc;">
+                        <input type="radio" name="loan_category" value="member_loan" @checked(old('loan_category', 'member_loan') === 'member_loan') onchange="onLoanCategoryChange()">
+                        <span>
+                            <b style="font-size: 13px; color: #0f172a; display: block;">1. Member Loan</b>
+                            <small class="muted" style="font-size: 11px;">Standard society member loan</small>
+                        </span>
+                    </label>
+                    <label style="border: 1.5px solid #cbd5e1; border-radius: 8px; padding: 10px 12px; cursor: pointer; display: flex; gap: 8px; align-items: flex-start; background: #f8fafc;">
+                        <input type="radio" name="loan_category" value="additional_loan" @checked(old('loan_category') === 'additional_loan') onchange="onLoanCategoryChange()">
+                        <span>
+                            <b style="font-size: 13px; color: #0369a1; display: block;">2. Additional Loan</b>
+                            <small class="muted" style="font-size: 11px;">Second / extra loan for existing borrower</small>
+                        </span>
+                    </label>
+                    <label style="border: 1.5px solid #cbd5e1; border-radius: 8px; padding: 10px 12px; cursor: pointer; display: flex; gap: 8px; align-items: flex-start; background: #f8fafc;">
+                        <input type="radio" name="loan_category" value="non_member_loan" @checked(old('loan_category') === 'non_member_loan') onchange="onLoanCategoryChange()">
+                        <span>
+                            <b style="font-size: 13px; color: #7c3aed; display: block;">3. Non-Member Loan</b>
+                            <small class="muted" style="font-size: 11px;">External borrower loan with guarantor</small>
+                        </span>
+                    </label>
+                </div>
+
+                <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px;">
                     <div>
                         <label style="font-size: 12px; font-weight: 700; color: #334155; display: block; margin-bottom: 6px;">Loan Type <span style="color:#dc2626">*</span></label>
                         <select name="loan_type" id="loan-apply-type" onchange="onLoanTypeChange()" required style="width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; background: white;">
                             <option value="">Select Loan Type</option>
-                            <option value="personal" @selected(old('loan_type')==='personal') selected>Personal Loan</option>
+                            <option value="personal" @selected(old('loan_type', 'personal')==='personal')>Personal Loan</option>
                             <option value="business" @selected(old('loan_type')==='business')>Business Loan</option>
                             <option value="emergency" @selected(old('loan_type')==='emergency')>Emergency Health Loan (3-Day SLA)</option>
                         </select>
@@ -3111,6 +3165,14 @@
                             <option value="standard">Standard Member Credit Scheme (12% p.a.)</option>
                             <option value="business">Commercial & Trade Expansion Scheme (14% p.a.)</option>
                             <option value="emergency">Emergency Relief Assistance (10% p.a.)</option>
+                        </select>
+                    </div>
+
+                    <div>
+                        <label style="font-size: 12px; font-weight: 700; color: #334155; display: block; margin-bottom: 6px;">Interest Method <span style="color:#dc2626">*</span></label>
+                        <select name="interest_method" style="width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; background: white; font-weight: 700;">
+                            <option value="simple" @selected(old('interest_method','simple')==='simple')>Simple Interest</option>
+                            <option value="compound" @selected(old('interest_method')==='compound')>Compound Interest</option>
                         </select>
                     </div>
                 </div>
@@ -3169,23 +3231,62 @@
                     <h3 style="font-size: 16px; font-weight: 800; color: #0f172a; margin: 0;">Borrower & Disbursement Specifics</h3>
                 </div>
 
-                <div style="margin-bottom: 16px;">
+                <div id="loan-member-select-box" style="margin-bottom: 16px;">
                     <label style="font-size: 12px; font-weight: 700; color: #334155; display: block; margin-bottom: 6px;">Select Member <span style="color:#dc2626">*</span></label>
                     <select name="member_id" id="loan-apply-member" onchange="updateLoanApplyLimits()" required style="width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; background: white;">
                         <option value="">Select an active member...</option>
                         @foreach($members as $m)
                         @php $maxCap = round(((float)$m->active_savings) * 0.85, 2); @endphp
-                        <option value="{{$m->id}}" data-savings="{{(float)$m->active_savings}}" data-max-cap="{{$maxCap}}" data-kyc="{{$m->kyc_status}}" @selected((string)old('member_id')===(string)$m->id)>
-                            {{$m->member_no}} — {{$m->name}} (Active Savings: &#8377;{{number_format($m->active_savings, 2)}} · Max 85% Loan Cap: &#8377;{{number_format($maxCap, 2)}})
+                        <option value="{{$m->id}}" data-savings="{{(float)$m->active_savings}}" data-max-cap="{{$maxCap}}" data-kyc="{{$m->kyc_status}}" data-active-loans="{{$m->active_loans_count ?? 0}}" @selected((string)old('member_id')===(string)$m->id)>
+                            {{$m->member_no}} — {{$m->name}} (Savings: &#8377;{{number_format($m->active_savings, 2)}} · 85% Cap: &#8377;{{number_format($maxCap, 2)}} · Active Loans: {{$m->active_loans_count ?? 0}})
                         </option>
                         @endforeach
                     </select>
                 </div>
 
-                <div style="display: grid; grid-template-columns: 1.5fr 1fr 1fr; gap: 16px; margin-bottom: 14px;">
+                <!-- Non-Member Borrower Details (Shown only when Non-Member Loan selected) -->
+                <div id="loan-non-member-box" style="display: none; background: #faf5ff; border: 1.5px solid #d8b4fe; border-radius: 8px; padding: 16px; margin-bottom: 16px;">
+                    <div style="font-weight: 800; font-size: 13px; color: #6b21a8; margin-bottom: 12px; display: flex; align-items: center; gap: 6px;">
+                        <i class="bi bi-person-plus-fill"></i> Non-Member Borrower KYC &amp; Contact Information
+                    </div>
+                    <div style="display: grid; grid-template-columns: 1.5fr 1fr 1fr; gap: 12px; margin-bottom: 10px;">
+                        <div>
+                            <label style="font-size: 11px; font-weight: 700; color: #475569; display: block; margin-bottom: 4px;">Borrower Full Name <span style="color:#dc2626">*</span></label>
+                            <input name="borrower_name" id="loan-borrower-name" value="{{old('borrower_name')}}" placeholder="Full Legal Name" style="width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 5px; font-size: 12.5px;">
+                        </div>
+                        <div>
+                            <label style="font-size: 11px; font-weight: 700; color: #475569; display: block; margin-bottom: 4px;">Mobile Number <span style="color:#dc2626">*</span></label>
+                            <input name="borrower_phone" id="loan-borrower-phone" value="{{old('borrower_phone')}}" pattern="^[6-9][0-9]{9}$" placeholder="10-digit mobile" style="width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 5px; font-size: 12.5px;">
+                        </div>
+                        <div>
+                            <label style="font-size: 11px; font-weight: 700; color: #475569; display: block; margin-bottom: 4px;">Occupation / Business</label>
+                            <input name="borrower_occupation" value="{{old('borrower_occupation')}}" placeholder="e.g. Trader / Driver" style="width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 5px; font-size: 12.5px;">
+                        </div>
+                    </div>
+                    <div style="display: grid; grid-template-columns: 1fr 1fr 2fr; gap: 12px;">
+                        <div>
+                            <label style="font-size: 11px; font-weight: 700; color: #475569; display: block; margin-bottom: 4px;">Aadhaar Number</label>
+                            <input name="borrower_aadhaar" value="{{old('borrower_aadhaar')}}" pattern="^[0-9]{12}$" placeholder="12-digit Aadhaar" style="width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 5px; font-size: 12.5px;">
+                        </div>
+                        <div>
+                            <label style="font-size: 11px; font-weight: 700; color: #475569; display: block; margin-bottom: 4px;">PAN Number</label>
+                            <input name="borrower_pan" value="{{old('borrower_pan')}}" pattern="^[A-Z]{5}[0-9]{4}[A-Z]$" placeholder="ABCDE1234F" style="width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 5px; font-size: 12.5px; text-transform: uppercase;">
+                        </div>
+                        <div>
+                            <label style="font-size: 11px; font-weight: 700; color: #475569; display: block; margin-bottom: 4px;">Full Residential Address <span style="color:#dc2626">*</span></label>
+                            <input name="borrower_address" id="loan-borrower-address" value="{{old('borrower_address')}}" placeholder="Complete Village/Street, Post, District" style="width: 100%; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 5px; font-size: 12.5px;">
+                        </div>
+                    </div>
+                </div>
+
+                <div style="display: grid; grid-template-columns: 1.3fr 1fr 0.9fr 1fr; gap: 14px; margin-bottom: 14px;">
                     <div>
                         <label style="font-size: 12px; font-weight: 700; color: #334155; display: block; margin-bottom: 6px;">Requested Loan Amount (&#8377;) <span style="color:#dc2626">*</span></label>
                         <input name="amount" id="loan-apply-amount" type="number" min="1000" step=".01" value="{{old('amount')}}" oninput="updateLoanApplyLimits()" placeholder="Enter amount (min 1,000)" required style="width: 100%; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; font-weight: 700;">
+                    </div>
+                    <div>
+                        <label style="font-size: 12px; font-weight: 700; color: #334155; display: block; margin-bottom: 6px;">Monthly Income (&#8377;)</label>
+                        <input name="monthly_income" type="number" min="0" step="100" value="{{old('monthly_income', 0)}}" placeholder="e.g. 25000" style="width: 100%; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px;">
                     </div>
                     <div>
                         <label style="font-size: 12px; font-weight: 700; color: #334155; display: block; margin-bottom: 6px;">Tenure (Months) <span style="color:#dc2626">*</span></label>
@@ -3400,12 +3501,25 @@
             @endif
         </div>
 
+        <!-- Separate Loan Category Filter Tabs & Summary Cards -->
+        @php
+            $cntMember = $loans->filter(fn($x) => ($x->loan_category ?? 'member_loan') === 'member_loan')->count();
+            $cntAdditional = $loans->filter(fn($x) => ($x->loan_category ?? '') === 'additional_loan')->count();
+            $cntNonMember = $loans->filter(fn($x) => ($x->loan_category ?? '') === 'non_member_loan')->count();
+        @endphp
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px;">
+            <button type="button" onclick="filterLoansByCategory('all', this)" class="loan-cat-tab button" style="background:#0284c7;color:white;font-size:12px;padding:6px 14px;">All Loans ({{ $loans->count() }})</button>
+            <button type="button" onclick="filterLoansByCategory('member_loan', this)" class="loan-cat-tab button secondary" style="font-size:12px;padding:6px 14px;">Member Loans ({{ $cntMember }})</button>
+            <button type="button" onclick="filterLoansByCategory('additional_loan', this)" class="loan-cat-tab button secondary" style="font-size:12px;padding:6px 14px;">Additional Loans ({{ $cntAdditional }})</button>
+            <button type="button" onclick="filterLoansByCategory('non_member_loan', this)" class="loan-cat-tab button secondary" style="font-size:12px;padding:6px 14px;">Non-Member Loans ({{ $cntNonMember }})</button>
+        </div>
+
         <div style="border: 1px solid #e2e8f0; border-radius: 8px; overflow-x: auto; background: white;">
             <table>
                 <thead>
                     <tr style="background: #0284c7; color: white;">
-                        <th style="color: white;">Application / Member</th>
-                        <th style="color: white;">Type / Purpose</th>
+                        <th style="color: white;">Application / Borrower</th>
+                        <th style="color: white;">Category / Purpose</th>
                         <th style="color: white;">Requested / Sanctioned</th>
                         <th style="color: white; min-width: 210px;">6-Point Verification</th>
                         <th style="color: white;">Status & SLA</th>
@@ -3414,15 +3528,32 @@
                 </thead>
                 <tbody>
                 @forelse($loans as $l)
-                <tr>
+                @php
+                    $lCat = $l->loan_category ?? 'member_loan';
+                    $catBadgeStyle = match($lCat) {
+                        'additional_loan' => 'background:#e0f2fe;color:#0369a1;border:1px solid #7dd3fc;',
+                        'non_member_loan' => 'background:#f3e8ff;color:#6b21a8;border:1px solid #d8b4fe;',
+                        default => 'background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;',
+                    };
+                    $catText = match($lCat) {
+                        'additional_loan' => 'Additional Loan',
+                        'non_member_loan' => 'Non-Member Loan',
+                        default => 'Member Loan',
+                    };
+                @endphp
+                <tr class="loan-report-row" data-category="{{ $lCat }}">
                     <td>
                         <b>{{$l->name}}</b><br>
                         <small class="muted">{{$l->member_no}} · {{$l->phone}}</small><br>
                         <b>{{$l->application_no}}</b>
+                        <div style="margin-top:4px;">
+                            <a href="/admin/loans/{{$l->id}}/print" target="_blank" class="button secondary" style="padding:2px 8px;font-size:10.5px;display:inline-flex;align-items:center;gap:4px;"><i class="bi bi-printer"></i> Loan Doc</a>
+                        </div>
                     </td>
                     <td>
+                        <span class="badge" style="{{ $catBadgeStyle }} font-weight:800;font-size:10px;margin-bottom:4px;display:inline-block;">{{ $catText }}</span><br>
                         <b>{{ucfirst($l->loan_type)}}</b> ({{ucfirst($l->emi_frequency)}})<br>
-                        <small class="muted">Tenure: {{$l->tenure_months}} mos</small><br>
+                        <small class="muted">Tenure: {{$l->tenure_months}} mos · {{ ucfirst($l->interest_method ?? 'simple') }}</small><br>
                         <span style="font-size:12px">{{$l->purpose}}</span>
                     </td>
                     <td>
@@ -3487,9 +3618,13 @@
                             @if($can('loan.approve'))
                             <form method="post" action="/admin/loans/{{$l->id}}/decision" style="display:grid;gap:4px;background:#f1f5f9;padding:8px;border-radius:6px">@csrf
                                 <input type="hidden" name="decision" value="approved">
-                                <div style="display:flex;gap:4px">
-                                    <input name="sanctioned_amount" type="number" value="{{$l->amount}}" style="width:100px;font-size:11px;padding:4px" title="Sanctioned Amount" placeholder="Amount" required>
-                                    <input name="annual_interest_rate" type="number" step=".001" value="{{\App\Services\LoanSchedule::defaultRate($l->loan_type)}}" style="width:65px;font-size:11px;padding:4px" title="Rate %" placeholder="Rate %" required>
+                                <div style="display:flex;gap:4px;flex-wrap:wrap">
+                                    <input name="sanctioned_amount" type="number" value="{{$l->amount}}" style="width:90px;font-size:11px;padding:4px" title="Sanctioned Amount" placeholder="Amount" required>
+                                    <input name="annual_interest_rate" type="number" step=".001" value="{{\App\Services\LoanSchedule::defaultRate($l->loan_type)}}" style="width:60px;font-size:11px;padding:4px" title="Rate %" placeholder="Rate %" required>
+                                    <select name="interest_method" style="font-size:11px;padding:4px" title="Interest Method">
+                                        <option value="simple" @selected(($l->interest_method ?? 'simple') === 'simple')>Simple</option>
+                                        <option value="compound" @selected(($l->interest_method ?? '') === 'compound')>Compound</option>
+                                    </select>
                                 </div>
                                 <button class="button success" style="padding:5px 8px;font-size:11px">Approve Loan</button>
                             </form>
@@ -4582,7 +4717,51 @@
         if (field) field.style.display = (mode === 'bank' || mode === 'upi') ? 'block' : 'none';
     }
 
+    function onCustomerCreateSchemeChange() {
+        const sel = document.getElementById('customerCreateSchemeSelect');
+        const shareBox = document.getElementById('customerCreateShareBox');
+        const shareInput = document.getElementById('customerCreateShareCount');
+        const shareReq = document.getElementById('customerCreateShareReq');
+        const shareFdHint = document.getElementById('customerCreateShareFdHint');
+        const depositInput = document.getElementById('customerCreateOpeningDeposit');
+        const hint = document.getElementById('customerCreateDepositHint');
+        const customRate = document.getElementById('createAccountCustomRate');
+        if (!sel || !shareInput || !depositInput) return;
+
+        const opt = sel.options[sel.selectedIndex];
+        const schemeType = (opt?.dataset.type || '').toLowerCase();
+        const isFd = schemeType === 'fd';
+
+        if (isFd) {
+            shareInput.disabled = true;
+            shareInput.required = false;
+            shareInput.value = 0;
+            if (shareBox) shareBox.style.opacity = '0.55';
+            if (shareReq) shareReq.style.display = 'none';
+            if (shareFdHint) shareFdHint.style.display = 'block';
+            depositInput.min = 1000;
+            if ((parseFloat(depositInput.value) || 0) < 1000) {
+                depositInput.value = parseFloat(opt?.dataset.min) || 20000;
+            }
+            if (hint) {
+                hint.innerHTML = 'Fixed Deposit opening amount only (no share allotment required)';
+            }
+        } else {
+            shareInput.disabled = false;
+            shareInput.required = true;
+            if ((parseInt(shareInput.value, 10) || 0) < 1) shareInput.value = 1;
+            if (shareBox) shareBox.style.opacity = '1';
+            if (shareReq) shareReq.style.display = '';
+            if (shareFdHint) shareFdHint.style.display = 'none';
+            calcCustomerCreateDeposit();
+        }
+    }
+
     function calcCustomerCreateDeposit() {
+        const sel = document.getElementById('customerCreateSchemeSelect');
+        const schemeType = (sel?.options[sel.selectedIndex]?.dataset.type || '').toLowerCase();
+        if (schemeType === 'fd') return;
+
         const shareInput = document.getElementById('customerCreateShareCount');
         const depositInput = document.getElementById('customerCreateOpeningDeposit');
         const hint = document.getElementById('customerCreateDepositHint');
@@ -4597,14 +4776,118 @@
     }
 
     function calcAdminAccountDeposit() {
+        const sel = document.getElementById('adminSchemeSelect');
         const shareInput = document.getElementById('adminAccountShareCount');
+        const shareWrap = document.getElementById('adminAccountShareWrap');
+        const shareFdNote = document.getElementById('adminAccountShareFdNote');
         const depositInput = document.getElementById('adminAccountOpeningDeposit');
         if (!shareInput || !depositInput) return;
+
+        const opt = sel?.options[sel.selectedIndex];
+        const isFd = (opt?.dataset.type || '').toLowerCase() === 'fd';
+        if (isFd) {
+            shareInput.disabled = true;
+            shareInput.value = 0;
+            if (shareWrap) shareWrap.style.opacity = '0.55';
+            if (shareFdNote) shareFdNote.style.display = 'block';
+            depositInput.min = 1000;
+            if ((parseFloat(depositInput.value) || 0) < 1000) {
+                depositInput.value = parseFloat(opt?.dataset.min) || 20000;
+            }
+            return;
+        }
+        shareInput.disabled = false;
+        if (shareWrap) shareWrap.style.opacity = '1';
+        if (shareFdNote) shareFdNote.style.display = 'none';
+        if ((parseInt(shareInput.value, 10) || 0) < 1) shareInput.value = 1;
         const shares = Math.max(1, parseInt(shareInput.value, 10) || 1);
         const amount = shares * 500;
         depositInput.value = amount;
         depositInput.min = amount;
     }
+
+    function onLoanCategoryChange() {
+        const selected = document.querySelector('input[name="loan_category"]:checked')?.value || 'member_loan';
+        const memberBox = document.getElementById('loan-member-select-box');
+        const memberSel = document.getElementById('loan-apply-member');
+        const nonMemberBox = document.getElementById('loan-non-member-box');
+        const bName = document.getElementById('loan-borrower-name');
+        const bPhone = document.getElementById('loan-borrower-phone');
+        const bAddr = document.getElementById('loan-borrower-address');
+
+        const isNonMember = selected === 'non_member_loan';
+        if (memberBox) memberBox.style.display = isNonMember ? 'none' : 'block';
+        if (memberSel) memberSel.required = !isNonMember;
+        if (nonMemberBox) nonMemberBox.style.display = isNonMember ? 'block' : 'none';
+        if (bName) bName.required = isNonMember;
+        if (bPhone) bPhone.required = isNonMember;
+        if (bAddr) bAddr.required = isNonMember;
+        updateLoanApplyLimits();
+    }
+
+    function updateLoanApplyLimits() {
+        const selected = document.querySelector('input[name="loan_category"]:checked')?.value || 'member_loan';
+        const hint = document.getElementById('loan-apply-limit-hint');
+        const sel = document.getElementById('loan-apply-member');
+        const amtInput = document.getElementById('loan-apply-amount');
+        if (!hint) return;
+
+        if (selected === 'non_member_loan') {
+            hint.style.display = 'block';
+            hint.style.background = '#faf5ff';
+            hint.style.borderColor = '#d8b4fe';
+            hint.innerHTML = '<b style="color:#6b21a8"><i class="bi bi-info-circle"></i> Non-Member Loan Eligibility:</b> Verified via borrower KYC, monthly income &amp; mandatory society guarantor.';
+            return;
+        }
+        const opt = sel?.options[sel.selectedIndex];
+        if (!opt || !opt.value) {
+            hint.style.display = 'none';
+            return;
+        }
+        const maxCap = parseFloat(opt.dataset.maxCap) || 0;
+        const activeLoans = parseInt(opt.dataset.activeLoans, 10) || 0;
+        const reqAmt = parseFloat(amtInput?.value) || 0;
+        hint.style.display = 'block';
+        if (selected === 'additional_loan' || activeLoans > 0) {
+            hint.style.background = '#eff6ff';
+            hint.style.borderColor = '#93c5fd';
+            hint.innerHTML = `<b style="color:#1d4ed8"><i class="bi bi-layers-fill"></i> Additional Loan Eligibility:</b> Member currently holds <b>${activeLoans}</b> loan(s). Active Savings 85% Cap: &#8377;${maxCap.toLocaleString('en-IN')}. Recorded as an <b>Additional Loan</b>.`;
+        } else if (reqAmt > maxCap && document.getElementById('loan-apply-type')?.value !== 'emergency') {
+            hint.style.background = '#fef2f2';
+            hint.style.borderColor = '#fca5a5';
+            hint.innerHTML = `<b style="color:#dc2626"><i class="bi bi-exclamation-triangle-fill"></i> Cap Exceeded:</b> Requested &#8377;${reqAmt.toLocaleString('en-IN')} exceeds 85% savings limit (&#8377;${maxCap.toLocaleString('en-IN')}). Switch category to Additional Loan or lower amount.`;
+        } else {
+            hint.style.background = '#f0fdf4';
+            hint.style.borderColor = '#86efac';
+            hint.innerHTML = `<b style="color:#15803d"><i class="bi bi-check-circle-fill"></i> Eligible:</b> 85% Savings Limit is &#8377;${maxCap.toLocaleString('en-IN')}.`;
+        }
+    }
+
+    function filterLoansByCategory(category, btn) {
+        document.querySelectorAll('.loan-cat-tab').forEach(b => {
+            b.style.background = '';
+            b.style.color = '';
+            b.classList.add('secondary');
+        });
+        if (btn) {
+            btn.classList.remove('secondary');
+            btn.style.background = '#0284c7';
+            btn.style.color = 'white';
+        }
+        document.querySelectorAll('.loan-report-row').forEach(row => {
+            if (category === 'all' || row.dataset.category === category) {
+                row.style.display = '';
+            } else {
+                row.style.display = 'none';
+            }
+        });
+    }
+
+    document.addEventListener('DOMContentLoaded', function() {
+        if (typeof onCustomerCreateSchemeChange === 'function') onCustomerCreateSchemeChange();
+        if (typeof calcAdminAccountDeposit === 'function') calcAdminAccountDeposit();
+        if (typeof onLoanCategoryChange === 'function') onLoanCategoryChange();
+    });
 
     let allScheduleItems = [];
     let allPassbookTransactions = [];

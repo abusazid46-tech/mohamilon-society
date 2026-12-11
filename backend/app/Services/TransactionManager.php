@@ -9,7 +9,141 @@ use InvalidArgumentException;
 final class TransactionManager
 {
     /**
-     * Records a Member Deposit (Daily or Monthly) and propagates across all modules (Sections 3 & 13).
+     * Automatically calculates and posts accrued interest for an account during a transaction
+     * based on the account's interest rate, interest method (simple/compound), and applicable period.
+     */
+    public static function accrueInterestForTransaction(
+        int $accountId,
+        ?string $transactionDate = null,
+        ?int $staffId = null
+    ): array {
+        $account = DB::table('accounts')
+            ->join('schemes', 'schemes.id', '=', 'accounts.scheme_id')
+            ->join('members', 'members.id', '=', 'accounts.member_id')
+            ->where('accounts.id', $accountId)
+            ->select(
+                'accounts.*',
+                'schemes.annual_rate as scheme_rate',
+                'schemes.type as scheme_type',
+                'members.interest_method as member_interest_method',
+                'members.default_interest_rate as member_default_rate'
+            )
+            ->first();
+
+        if (!$account || $account->status !== 'active') {
+            return ['interest_credited' => 0.0, 'days' => 0, 'method' => 'simple', 'rate' => 0.0];
+        }
+
+        $rate = (float) ($account->custom_interest_rate ?? $account->member_default_rate ?? $account->scheme_rate ?? 0);
+        $method = in_array($account->interest_method ?? '', ['simple', 'compound'], true)
+            ? $account->interest_method
+            : (in_array($account->member_interest_method ?? '', ['simple', 'compound'], true) ? $account->member_interest_method : 'simple');
+
+        $txDate = ($transactionDate ? Carbon::parse($transactionDate) : now())->startOfDay();
+        $lastPostedRaw = $account->last_interest_posted_on ?: $account->opened_on ?: $account->created_at;
+        $lastPosted = $lastPostedRaw ? Carbon::parse($lastPostedRaw)->startOfDay() : $txDate->copy();
+
+        if ($account->last_interest_posted_on === null) {
+            DB::table('accounts')->where('id', $accountId)->update([
+                'last_interest_posted_on' => $lastPosted->toDateString(),
+                'updated_at' => now(),
+            ]);
+        }
+
+        if ($rate <= 0 || (float) $account->balance <= 0 || $txDate->lte($lastPosted)) {
+            return ['interest_credited' => 0.0, 'days' => 0, 'method' => $method, 'rate' => $rate];
+        }
+
+        $alreadyPostedUpToTx = DB::table('interest_postings')
+            ->where('account_id', $accountId)
+            ->whereDate('period_end', '>=', $txDate->toDateString())
+            ->exists();
+
+        if ($alreadyPostedUpToTx) {
+            return ['interest_credited' => 0.0, 'days' => 0, 'method' => $method, 'rate' => $rate];
+        }
+
+        $days = min(1825, max(0, $lastPosted->diffInDays($txDate)));
+        if ($days <= 0) {
+            return ['interest_credited' => 0.0, 'days' => 0, 'method' => $method, 'rate' => $rate];
+        }
+
+        $currentBalance = (float) $account->balance;
+        if ($method === 'compound') {
+            $t = $days / 365;
+            $interest = round($currentBalance * (pow(1 + ($rate / 400), 4 * $t) - 1), 2);
+        } else {
+            $priorInterest = (float) DB::table('interest_postings')
+                ->where('account_id', $accountId)
+                ->sum('interest_amount');
+            $principalBase = max(0, $currentBalance - $priorInterest);
+            $interest = round($principalBase * ($rate / 100) * ($days / 365), 2);
+        }
+
+        if ($interest < 0.01) {
+            return ['interest_credited' => 0.0, 'days' => $days, 'method' => $method, 'rate' => $rate];
+        }
+
+        $txRef = SequenceService::nextTransactionRef();
+        $methodLabel = $method === 'compound' ? 'Compound' : 'Simple';
+        $ledgerId = DB::table('ledger_entries')->insertGetId([
+            'reference' => $txRef,
+            'account_id' => $accountId,
+            'direction' => 'credit',
+            'amount' => $interest,
+            'description' => "Auto {$methodLabel} Interest ({$rate}% p.a., {$days} days: {$lastPosted->toDateString()} to {$txDate->toDateString()})",
+            'status' => 'posted',
+            'posted_at' => $txDate->copy()->startOfDay(),
+            'created_by' => $staffId,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        DB::table('accounts')->where('id', $accountId)->increment('balance', $interest, [
+            'last_interest_posted_on' => $txDate->toDateString(),
+            'updated_at' => now(),
+        ]);
+
+        $postingData = [
+            'account_id' => $accountId,
+            'period_start' => $lastPosted->toDateString(),
+            'period_end' => $txDate->toDateString(),
+            'annual_rate' => $rate,
+            'interest_method' => $method,
+            'opening_balance' => round($currentBalance, 2),
+            'interest_amount' => $interest,
+            'ledger_entry_id' => $ledgerId,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ];
+        if (!\Illuminate\Support\Facades\Schema::hasColumn('interest_postings', 'interest_method')) {
+            unset($postingData['interest_method']);
+        }
+        $postingId = DB::table('interest_postings')->insertGetId($postingData);
+
+        FinanceLedger::profitLoss(
+            'expense',
+            'member_interest',
+            $interest,
+            "Auto {$methodLabel} interest ({$rate}% for {$days}d) credited on {$account->account_no}",
+            $staffId,
+            'interest_posting',
+            $postingId,
+            $txDate->toDateString()
+        );
+
+        return [
+            'interest_credited' => $interest,
+            'days' => $days,
+            'method' => $method,
+            'rate' => $rate,
+            'period_start' => $lastPosted->toDateString(),
+            'period_end' => $txDate->toDateString(),
+        ];
+    }
+
+    /**
+     * Records a Member Deposit (Daily or Monthly) and automatically accrues due interest for the period.
      */
     public static function recordDeposit(
         int $accountId,
@@ -25,9 +159,13 @@ final class TransactionManager
         }
 
         return DB::transaction(function () use ($accountId, $amount, $paymentMode, $bankAccountId, $note, $staffId, $depositDate) {
+            $entryDate = $depositDate ? Carbon::parse($depositDate) : now();
+
+            // 0. Automatically calculate and credit accrued interest up to this transaction date
+            $accrued = self::accrueInterestForTransaction($accountId, $entryDate->toDateString(), $staffId);
+
             $account = DB::table('accounts')->where('id', $accountId)->lockForUpdate()->firstOrFail();
             $member = DB::table('members')->where('id', $account->member_id)->firstOrFail();
-            $entryDate = $depositDate ? Carbon::parse($depositDate) : now();
 
             // 1. Update Account balance
             DB::table('accounts')->where('id', $accountId)->increment('balance', $amount, ['updated_at' => now()]);
@@ -96,13 +234,15 @@ final class TransactionManager
                 'transaction_ref' => $txRef,
                 'receipt_no' => $receipt->receipt_no,
                 'new_balance' => round((float) $account->balance + $amount, 2),
+                'interest_credited' => $accrued['interest_credited'] ?? 0.0,
+                'interest_method' => $accrued['method'] ?? 'simple',
                 'credit_score' => $score,
             ];
         });
     }
 
     /**
-     * Records a Member Withdrawal with balance validation and overdraft protection (Section 10).
+     * Records a Member Withdrawal with automatic interest accrual, balance validation, and overdraft protection.
      */
     public static function recordWithdrawal(
         int $accountId,
@@ -118,9 +258,13 @@ final class TransactionManager
         }
 
         return DB::transaction(function () use ($accountId, $amount, $paymentMode, $bankAccountId, $reason, $staffId, $withdrawalDate) {
+            $entryDate = $withdrawalDate ? Carbon::parse($withdrawalDate) : now();
+
+            // 0. Automatically calculate and credit accrued interest up to this transaction date
+            $accrued = self::accrueInterestForTransaction($accountId, $entryDate->toDateString(), $staffId);
+
             $account = DB::table('accounts')->where('id', $accountId)->lockForUpdate()->firstOrFail();
             $member = DB::table('members')->where('id', $account->member_id)->firstOrFail();
-            $entryDate = $withdrawalDate ? Carbon::parse($withdrawalDate) : now();
 
             if ((float) $account->balance < $amount) {
                 throw new InvalidArgumentException("Insufficient balance. Available: ₹" . number_format((float) $account->balance, 2));
@@ -190,6 +334,8 @@ final class TransactionManager
                 'transaction_ref' => $txRef,
                 'receipt_no' => $receipt->receipt_no,
                 'new_balance' => round((float) $account->balance - $amount, 2),
+                'interest_credited' => $accrued['interest_credited'] ?? 0.0,
+                'interest_method' => $accrued['method'] ?? 'simple',
             ];
         });
     }
@@ -241,45 +387,51 @@ final class TransactionManager
             }
 
             // Member Statement / Ledger Entry (if member has an active account)
-            $memberAccount = DB::table('accounts')->where('member_id', $loan->member_id)->where('status', 'active')->first();
-            if ($memberAccount) {
-                DB::table('ledger_entries')->insert([
-                    'reference' => SequenceService::nextTransactionRef(),
-                    'account_id' => $memberAccount->id,
-                    'direction' => 'credit',
-                    'amount' => $disbursedAmount,
-                    'description' => "Loan Disbursement: {$loan->application_no} ({$paymentMode})",
-                    'status' => 'posted',
-                    'created_by' => $staffId,
-                    'posted_at' => now(),
-                    'created_at' => now(),
-                    'updated_at' => now(),
-                ]);
+            if ($loan->member_id) {
+                $memberAccount = DB::table('accounts')->where('member_id', $loan->member_id)->where('status', 'active')->first();
+                if ($memberAccount) {
+                    DB::table('ledger_entries')->insert([
+                        'reference' => SequenceService::nextTransactionRef(),
+                        'account_id' => $memberAccount->id,
+                        'direction' => 'credit',
+                        'amount' => $disbursedAmount,
+                        'description' => "Loan Disbursement: {$loan->application_no} ({$paymentMode})",
+                        'status' => 'posted',
+                        'created_by' => $staffId,
+                        'posted_at' => now(),
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ]);
+                }
             }
 
             // 4. Generate Disbursement Receipt
             $receipt = ReceiptService::generate(
-                $loan->member_id,
+                $loan->member_id ? (int) $loan->member_id : null,
                 $disbursedAmount,
                 'loan_disbursement',
                 $paymentMode,
                 null,
                 $loanId,
                 null,
-                'Loan disbursement processed',
-                $staffId
+                'Loan disbursement processed (' . str_replace('_', ' ', $loan->loan_category ?? 'member_loan') . ')',
+                $staffId,
+                null,
+                $loan->borrower_name ?? null
             );
 
-            // 5. Member Notification
-            $userId = MemberNotifier::memberUserId($loan->member_id);
-            MemberNotifier::send(
-                $userId,
-                'loan',
-                'Loan Disbursed',
-                "Your loan {$loan->application_no} of ₹" . number_format($disbursedAmount, 2) . " has been disbursed. Receipt: {$receipt->receipt_no}",
-                'loan-disbursed-' . $loanId,
-                '/loan'
-            );
+            // 5. Member Notification (only for registered society members)
+            if ($loan->member_id) {
+                $userId = MemberNotifier::memberUserId($loan->member_id);
+                MemberNotifier::send(
+                    $userId,
+                    'loan',
+                    'Loan Disbursed',
+                    "Your loan {$loan->application_no} of ₹" . number_format($disbursedAmount, 2) . " has been disbursed. Receipt: {$receipt->receipt_no}",
+                    'loan-disbursed-' . $loanId,
+                    '/loan'
+                );
+            }
 
             return [
                 'loan_id' => $loanId,
@@ -373,7 +525,7 @@ final class TransactionManager
 
             // 5. Generate Official Receipt
             $receipt = ReceiptService::generate(
-                $loan->member_id,
+                $loan->member_id ? (int) $loan->member_id : null,
                 $amount,
                 'emi_payment',
                 $paymentMode,
@@ -381,20 +533,25 @@ final class TransactionManager
                 $loanId,
                 $txRef,
                 "Principal: ₹{$allocation['principal']}, Interest: ₹{$allocation['interest']}, Penalty: ₹{$allocation['penalty']}",
-                $staffId
+                $staffId,
+                null,
+                $loan->borrower_name ?? null
             );
 
-            // 6. Recalculate Credit Score & Send Notification
-            $score = CreditScore::recalculate($loan->member_id);
-            $userId = MemberNotifier::memberUserId($loan->member_id);
-            MemberNotifier::send(
-                $userId,
-                'loan',
-                'EMI Payment Received',
-                "EMI payment of ₹" . number_format($amount, 2) . " accepted for loan {$loan->application_no}. Receipt: {$receipt->receipt_no}",
-                'emi-paid-' . $repaymentId,
-                '/loan'
-            );
+            // 6. Recalculate Credit Score & Send Notification (for member borrowers)
+            $score = null;
+            if ($loan->member_id) {
+                $score = CreditScore::recalculate($loan->member_id);
+                $userId = MemberNotifier::memberUserId($loan->member_id);
+                MemberNotifier::send(
+                    $userId,
+                    'loan',
+                    'EMI Payment Received',
+                    "EMI payment of ₹" . number_format($amount, 2) . " accepted for loan {$loan->application_no}. Receipt: {$receipt->receipt_no}",
+                    'emi-paid-' . $repaymentId,
+                    '/loan'
+                );
+            }
 
             return [
                 'repayment_id' => $repaymentId,
@@ -511,7 +668,7 @@ final class TransactionManager
     }
 
     /**
-     * Opens an FD Account, creates ledger credit, updates cash/bank, and generates receipt (Section 4).
+     * Opens an FD Account, creates ledger credit, updates cash/bank, and generates receipt (No share allotment for FD).
      */
     public static function openFdAccount(
         int $memberId,
@@ -522,10 +679,16 @@ final class TransactionManager
         string $paymentMode = 'cash',
         ?int $bankAccountId = null,
         ?string $openingDate = null,
-        ?int $staffId = null
+        ?int $staffId = null,
+        ?string $interestMethod = null
     ): array {
-        return DB::transaction(function () use ($memberId, $schemeId, $principal, $annualRate, $tenureMonths, $paymentMode, $bankAccountId, $openingDate, $staffId) {
-            $fdCalc = DepositCalculator::calculateFd($principal, $annualRate, $tenureMonths, $openingDate);
+        return DB::transaction(function () use ($memberId, $schemeId, $principal, $annualRate, $tenureMonths, $paymentMode, $bankAccountId, $openingDate, $staffId, $interestMethod) {
+            $member = DB::table('members')->where('id', $memberId)->first();
+            $method = in_array($interestMethod ?? '', ['simple', 'compound'], true)
+                ? $interestMethod
+                : (in_array($member->interest_method ?? '', ['simple', 'compound'], true) ? $member->interest_method : 'simple');
+
+            $fdCalc = DepositCalculator::calculateFd($principal, $annualRate, $tenureMonths, $openingDate, $method);
             $certNo = SequenceService::nextCertificateNo();
 
             // Generate account number
@@ -538,9 +701,12 @@ final class TransactionManager
                 'certificate_no' => $certNo,
                 'member_id' => $memberId,
                 'scheme_id' => $schemeId,
+                'share_count' => 0,
+                'monthly_commitment' => 0,
                 'principal' => $principal,
                 'balance' => $principal,
                 'custom_interest_rate' => $annualRate,
+                'interest_method' => $method,
                 'maturity_amount' => $fdCalc['maturity_amount'],
                 'status' => 'active',
                 'onboarding_status' => 'active',
@@ -614,10 +780,15 @@ final class TransactionManager
         ?string $startDate = null,
         ?int $staffId = null,
         ?string $frequency = null,
-        ?int $tenureDays = null
+        ?int $tenureDays = null,
+        ?string $interestMethod = null
     ): array {
-        return DB::transaction(function () use ($memberId, $schemeId, $monthlyAmount, $annualRate, $tenureMonths, $paymentMode, $bankAccountId, $startDate, $staffId, $frequency, $tenureDays) {
+        return DB::transaction(function () use ($memberId, $schemeId, $monthlyAmount, $annualRate, $tenureMonths, $paymentMode, $bankAccountId, $startDate, $staffId, $frequency, $tenureDays, $interestMethod) {
             $scheme = DB::table('schemes')->where('id', $schemeId)->firstOrFail();
+            $member = DB::table('members')->where('id', $memberId)->first();
+            $method = in_array($interestMethod ?? '', ['simple', 'compound'], true)
+                ? $interestMethod
+                : (in_array($member->interest_method ?? '', ['simple', 'compound'], true) ? $member->interest_method : 'simple');
             $freq = $frequency ?: ($scheme->deposit_frequency ?: 'monthly');
 
             do {
@@ -631,6 +802,7 @@ final class TransactionManager
                 'principal' => 0,
                 'balance' => 0,
                 'custom_interest_rate' => $annualRate,
+                'interest_method' => $method,
                 'monthly_commitment' => $monthlyAmount,
                 'status' => 'active',
                 'onboarding_status' => 'active',
@@ -648,7 +820,8 @@ final class TransactionManager
                 $annualRate,
                 $startDate,
                 $freq,
-                $tenureDays
+                $tenureDays,
+                $method
             );
 
             // Record initial installment payment
@@ -680,11 +853,15 @@ final class TransactionManager
     ): array {
         return DB::transaction(function () use ($installmentId, $paymentMode, $bankAccountId, $staffId, $paymentDate) {
             $installment = DB::table('rd_installments')->where('id', $installmentId)->lockForUpdate()->firstOrFail();
+            $paidDate = $paymentDate ? \Carbon\Carbon::parse($paymentDate)->startOfDay() : now();
+
+            // 0. Automatically accrue interest on RD account up to this payment date
+            $accrued = self::accrueInterestForTransaction($installment->account_id, $paidDate->toDateString(), $staffId);
+
             $account = DB::table('accounts')->where('id', $installment->account_id)->lockForUpdate()->firstOrFail();
             $member = DB::table('members')->where('id', $account->member_id)->firstOrFail();
 
             $amount = (float) $installment->amount_due;
-            $paidDate = $paymentDate ? \Carbon\Carbon::parse($paymentDate)->startOfDay() : now();
 
             // 1. Mark installment paid
             DB::table('rd_installments')->where('id', $installmentId)->update([
@@ -740,6 +917,8 @@ final class TransactionManager
                 'installment_id' => $installmentId,
                 'receipt_no' => $receipt->receipt_no,
                 'receipt_id' => $receipt->id,
+                'interest_credited' => $accrued['interest_credited'] ?? 0.0,
+                'interest_method' => $accrued['method'] ?? 'simple',
                 'credit_score' => $score,
             ];
         });
@@ -757,6 +936,11 @@ final class TransactionManager
         ?string $paymentDate = null
     ): array {
         return DB::transaction(function () use ($accountId, $installmentCount, $paymentMode, $bankAccountId, $staffId, $paymentDate) {
+            $paidDate = $paymentDate ? \Carbon\Carbon::parse($paymentDate)->startOfDay() : now();
+
+            // 0. Automatically accrue interest on RD account up to this payment date
+            $accrued = self::accrueInterestForTransaction($accountId, $paidDate->toDateString(), $staffId);
+
             $account = DB::table('accounts')->where('id', $accountId)->lockForUpdate()->firstOrFail();
             $member = DB::table('members')->where('id', $account->member_id)->firstOrFail();
             $scheme = DB::table('schemes')->where('id', $account->scheme_id)->first();
@@ -778,7 +962,6 @@ final class TransactionManager
             $totalAmount = 0.0;
             $installmentNos = [];
             $dueDates = [];
-            $paidDate = $paymentDate ? \Carbon\Carbon::parse($paymentDate)->startOfDay() : now();
 
             foreach ($installments as $inst) {
                 $due = (float) $inst->amount_due + (float) $inst->penalty_due - (float) $inst->paid_amount;
@@ -854,7 +1037,69 @@ final class TransactionManager
                 'last_due' => $lastDue,
                 'receipt_no' => $receipt->receipt_no,
                 'receipt_id' => $receipt->id,
+                'interest_credited' => $accrued['interest_credited'] ?? 0.0,
+                'interest_method' => $accrued['method'] ?? 'simple',
                 'credit_score' => $score,
+            ];
+        });
+    }
+
+    /**
+     * Posts a manual credit/debit ledger transaction while automatically accruing period interest.
+     */
+    public static function postAccountTransaction(
+        int $accountId,
+        string $direction,
+        float $amount,
+        string $description,
+        ?int $staffId = null,
+        ?string $transactionDate = null
+    ): array {
+        if ($amount <= 0) {
+            throw new InvalidArgumentException('Transaction amount must be greater than zero.');
+        }
+
+        return DB::transaction(function () use ($accountId, $direction, $amount, $description, $staffId, $transactionDate) {
+            $entryDate = $transactionDate ? Carbon::parse($transactionDate) : now();
+
+            // 0. Automatically calculate and post accrued interest up to this transaction date
+            $accrued = self::accrueInterestForTransaction($accountId, $entryDate->toDateString(), $staffId);
+
+            $account = DB::table('accounts')->where('id', $accountId)->where('status', 'active')->lockForUpdate()->first();
+            if (!$account) {
+                throw new InvalidArgumentException('Only active accounts can receive transactions.');
+            }
+            if ($direction === 'debit' && $amount > (float) $account->balance) {
+                throw new InvalidArgumentException('Insufficient account balance.');
+            }
+
+            $balance = round((float) $account->balance + ($direction === 'credit' ? $amount : -$amount), 2);
+            DB::table('accounts')->where('id', $account->id)->update(['balance' => $balance, 'updated_at' => now()]);
+
+            $txRef = SequenceService::nextTransactionRef();
+            $ledgerId = DB::table('ledger_entries')->insertGetId([
+                'reference' => $txRef,
+                'account_id' => $account->id,
+                'direction' => $direction,
+                'amount' => $amount,
+                'description' => $description,
+                'status' => 'posted',
+                'created_by' => $staffId,
+                'posted_at' => $entryDate,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+
+            CreditScore::recalculate($account->member_id);
+
+            return [
+                'ledger_id' => $ledgerId,
+                'reference' => $txRef,
+                'new_balance' => $balance,
+                'interest_credited' => $accrued['interest_credited'] ?? 0.0,
+                'interest_days' => $accrued['days'] ?? 0,
+                'interest_method' => $accrued['method'] ?? 'simple',
+                'interest_rate' => $accrued['rate'] ?? 0.0,
             ];
         });
     }

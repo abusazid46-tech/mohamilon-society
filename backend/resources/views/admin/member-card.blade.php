@@ -38,9 +38,12 @@
 
 <div class="card">
     <div class="header">
-        <div class="title">
-            <h2>Mahamilon Society</h2>
-            <p>Member Identity Card</p>
+        <div style="display:flex;align-items:center;gap:10px">
+            @include('partials.society-logo', ['size' => 36])
+            <div class="title">
+                <h2>Mahamilon Society</h2>
+                <p>Member Identity Card</p>
+            </div>
         </div>
         <span class="badge">ACTIVE</span>
     </div>

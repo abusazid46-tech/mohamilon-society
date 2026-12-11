@@ -8,28 +8,35 @@ use Illuminate\Support\Facades\DB;
 final class DepositCalculator
 {
     /**
-     * Calculates Fixed Deposit (FD) maturity date, profit, and maturity amount using Simple Interest.
-     * Formula:
-     * Interest = Principal * (Annual Rate / 100) * (Tenure in Months / 12)
-     * Maturity Amount = Principal + Interest
+     * Calculates Fixed Deposit (FD) maturity date, profit, and maturity amount using Simple or Compound Interest.
      */
     public static function calculateFd(
         float $principal,
         float $annualRate,
         int $tenureMonths,
-        ?string $openingDate = null
+        ?string $openingDate = null,
+        string $interestMethod = 'simple'
     ): array {
         $startDate = Carbon::parse($openingDate ?: today());
         $maturityDate = $startDate->copy()->addMonthsNoOverflow($tenureMonths);
+        $method = strtolower($interestMethod) === 'compound' ? 'compound' : 'simple';
 
-        // Simple interest formula: Interest = P * (r / 100) * (t / 12)
         $t = $tenureMonths / 12;
-        $profit = round($principal * ($annualRate / 100) * $t, 2);
-        $maturityAmount = round($principal + $profit, 2);
+        if ($method === 'compound') {
+            // Quarterly Compound Interest formula: P * (1 + r / 400)^(4 * t)
+            $quarters = 4 * $t;
+            $maturityAmount = round($principal * pow(1 + ($annualRate / 400), $quarters), 2);
+            $profit = round($maturityAmount - $principal, 2);
+        } else {
+            // Simple interest formula: Interest = P * (r / 100) * (t / 12)
+            $profit = round($principal * ($annualRate / 100) * $t, 2);
+            $maturityAmount = round($principal + $profit, 2);
+        }
 
         return [
             'principal' => round($principal, 2),
             'annual_rate' => $annualRate,
+            'interest_method' => $method,
             'tenure_months' => $tenureMonths,
             'opened_on' => $startDate->toDateString(),
             'matures_on' => $maturityDate->toDateString(),
@@ -78,21 +85,34 @@ final class DepositCalculator
         float $annualRate,
         ?string $startDate = null,
         string $frequency = 'monthly',
-        ?int $tenureDays = null
+        ?int $tenureDays = null,
+        string $interestMethod = 'simple'
     ): array {
         $start = Carbon::parse($startDate ?: today());
         DB::table('rd_installments')->where('account_id', $accountId)->delete();
 
         $isDaily = in_array(strtolower($frequency), ['daily', 'day'], true);
+        $method = strtolower($interestMethod) === 'compound' ? 'compound' : 'simple';
 
         if ($isDaily) {
             // Daily Recurring Deposit:
             // $n is total days (e.g. 100 days, 365 days)
             $n = $tenureDays ?: ($tenure <= 12 ? ($tenure === 12 ? 365 : $tenure * 30) : $tenure);
             $totalPrincipal = round($installmentAmount * $n, 2);
-            // Day-wise interest formula: P * [n(n + 1) / (2 * 365)] * (r / 100)
-            $profit = round($installmentAmount * (($n * ($n + 1)) / 730) * ($annualRate / 100), 2);
-            $maturityAmount = round($totalPrincipal + $profit, 2);
+            if ($method === 'compound') {
+                $maturityVal = 0.0;
+                $qRate = $annualRate / 400;
+                for ($i = 1; $i <= $n; $i++) {
+                    $quartersRemaining = 4 * (($n - $i + 1) / 365);
+                    $maturityVal += $installmentAmount * pow(1 + $qRate, $quartersRemaining);
+                }
+                $maturityAmount = round($maturityVal, 2);
+                $profit = round($maturityAmount - $totalPrincipal, 2);
+            } else {
+                // Day-wise simple interest formula: P * [n(n + 1) / (2 * 365)] * (r / 100)
+                $profit = round($installmentAmount * (($n * ($n + 1)) / 730) * ($annualRate / 100), 2);
+                $maturityAmount = round($totalPrincipal + $profit, 2);
+            }
             $maturityDate = $start->copy()->addDays($n);
 
             $installments = [];
@@ -118,8 +138,19 @@ final class DepositCalculator
             // Monthly Recurring Deposit:
             $n = $tenure;
             $totalPrincipal = round($installmentAmount * $n, 2);
-            $profit = round($installmentAmount * (($n * ($n + 1)) / 24) * ($annualRate / 100), 2);
-            $maturityAmount = round($totalPrincipal + $profit, 2);
+            if ($method === 'compound') {
+                $maturityVal = 0.0;
+                $qRate = $annualRate / 400;
+                for ($i = 1; $i <= $n; $i++) {
+                    $quartersRemaining = ($n - $i + 1) / 3;
+                    $maturityVal += $installmentAmount * pow(1 + $qRate, $quartersRemaining);
+                }
+                $maturityAmount = round($maturityVal, 2);
+                $profit = round($maturityAmount - $totalPrincipal, 2);
+            } else {
+                $profit = round($installmentAmount * (($n * ($n + 1)) / 24) * ($annualRate / 100), 2);
+                $maturityAmount = round($totalPrincipal + $profit, 2);
+            }
             $maturityDate = $start->copy()->addMonthsNoOverflow($n);
 
             $installments = [];
@@ -151,6 +182,7 @@ final class DepositCalculator
             'principal' => $totalPrincipal,
             'maturity_amount' => $maturityAmount,
             'monthly_commitment' => round($installmentAmount, 2),
+            'interest_method' => $method,
             'opened_on' => $start->toDateString(),
             'matures_on' => $maturityDate->toDateString(),
             'updated_at' => now(),
@@ -163,6 +195,7 @@ final class DepositCalculator
             'installments_count' => $n,
             'matures_on' => $maturityDate->toDateString(),
             'frequency' => $isDaily ? 'daily' : 'monthly',
+            'interest_method' => $method,
         ];
     }
 }

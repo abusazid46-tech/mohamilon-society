@@ -635,6 +635,29 @@
 
     <!-- TAB 9: Profit & Interest -->
     <section id="tab-profit" class="tab-content" style="display:none">
+        <div class="panel-card" style="margin-bottom:16px;background:#f0f9ff;border:1px solid #bae6fd;">
+            <h2 style="margin-bottom:8px;">Customer Interest Calculation Settings</h2>
+            <p class="text-muted" style="font-size:12px;margin:0 0 12px;">Configure individual interest rate and Simple vs. Compound interest method for {{ $member->name }} ({{ $member->member_no }}).</p>
+            <form method="post" action="/admin/members/{{ $member->id }}/interest" style="display:flex;gap:12px;flex-wrap:wrap;align-items:flex-end;">
+                @csrf
+                <div>
+                    <label style="font-size:11px;font-weight:700;display:block;margin-bottom:4px;">Interest Method</label>
+                    <select name="interest_method" style="padding:7px 12px;border:1px solid #cbd5e1;border-radius:6px;font-size:12.5px;font-weight:700;background:white;">
+                        <option value="simple" @selected(($member->interest_method ?? 'simple') === 'simple')>Simple Interest</option>
+                        <option value="compound" @selected(($member->interest_method ?? 'simple') === 'compound')>Compound Interest</option>
+                    </select>
+                </div>
+                <div>
+                    <label style="font-size:11px;font-weight:700;display:block;margin-bottom:4px;">Customer Default Rate (% p.a.)</label>
+                    <input type="number" name="default_interest_rate" step="0.01" min="0" max="30" value="{{ $member->default_interest_rate }}" placeholder="Use scheme rate" style="padding:7px 10px;border:1px solid #cbd5e1;border-radius:6px;font-size:12.5px;width:150px;background:white;">
+                </div>
+                <label style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;padding-bottom:6px;cursor:pointer;">
+                    <input type="checkbox" name="apply_to_accounts" value="1" checked> Apply to all active accounts
+                </label>
+                <button type="submit" class="button" style="background:#0284c7;color:white;border:none;padding:8px 16px;border-radius:6px;font-weight:700;cursor:pointer;">Save Interest Config</button>
+            </form>
+        </div>
+
         <div class="panel-card">
             <h2>Profit & Interest Postings <small>Total Credited: ₹{{ number_format($kpi['totalProfitEarned'], 2) }}</small></h2>
             @if($interestPostings->isEmpty())

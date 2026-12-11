@@ -10,7 +10,7 @@ final class ReceiptService
      * Issues and persists a receipt automatically following a payment event (Section 18).
      */
     public static function generate(
-        int $memberId,
+        ?int $memberId,
         float $amount,
         string $category,
         string $paymentMode = 'cash',
@@ -19,15 +19,18 @@ final class ReceiptService
         ?string $transactionRef = null,
         ?string $notes = null,
         ?int $issuedBy = null,
-        ?string $date = null
+        ?string $date = null,
+        ?string $overridePayerName = null
     ): object {
         $receiptNo = SequenceService::nextReceiptNo();
-        $member = DB::table('members')->join('users', 'users.id', '=', 'members.user_id')
-            ->where('members.id', $memberId)
-            ->select('members.member_no', 'users.name')
-            ->first();
+        $member = $memberId
+            ? DB::table('members')->join('users', 'users.id', '=', 'members.user_id')
+                ->where('members.id', $memberId)
+                ->select('members.member_no', 'users.name')
+                ->first()
+            : null;
 
-        $payerName = $member ? $member->name : 'Society Member';
+        $payerName = $overridePayerName ?: ($member ? $member->name : 'Non-Member Borrower');
         $timestamp = $date ? \Carbon\Carbon::parse($date) : now();
 
         $id = DB::table('receipts')->insertGetId([
@@ -55,16 +58,16 @@ final class ReceiptService
     public static function getDetails(string|int $idOrNo): ?object
     {
         $query = DB::table('receipts')
-            ->join('members', 'members.id', '=', 'receipts.member_id')
-            ->join('users', 'users.id', '=', 'members.user_id')
+            ->leftJoin('members', 'members.id', '=', 'receipts.member_id')
+            ->leftJoin('users', 'users.id', '=', 'members.user_id')
             ->leftJoin('accounts', 'accounts.id', '=', 'receipts.account_id')
             ->leftJoin('loan_applications', 'loan_applications.id', '=', 'receipts.loan_id')
             ->leftJoin('users as staff', 'staff.id', '=', 'receipts.issued_by')
             ->select(
                 'receipts.*',
-                'members.member_no',
-                'users.name as member_name',
-                'users.phone as member_phone',
+                DB::raw("COALESCE(members.member_no, 'NON-MEMBER') as member_no"),
+                DB::raw("COALESCE(users.name, loan_applications.borrower_name, receipts.payer_name) as member_name"),
+                DB::raw("COALESCE(users.phone, loan_applications.borrower_phone, '') as member_phone"),
                 'accounts.account_no',
                 'loan_applications.application_no',
                 'staff.name as issued_by_name'

@@ -57,8 +57,14 @@ class MemberController extends Controller
     public function login(Request $request)
     {
         $data = $request->validate(['phone' => 'required|string', 'mpin' => 'required|string', 'device_name' => 'required|string|max:100']);
-        $user = User::where('phone', $data['phone'])->first();
-        if (! $user || ! Hash::check($data['mpin'], $user->mpin_hash)) {
+        $digits = preg_replace('/\D/', '', $data['phone']);
+        if (strlen($digits) === 12 && str_starts_with($digits, '91')) {
+            $digits = substr($digits, 2);
+        } elseif (strlen($digits) === 11 && str_starts_with($digits, '0')) {
+            $digits = substr($digits, 1);
+        }
+        $user = User::where('phone', $digits)->orWhere('phone', trim($data['phone']))->first();
+        if (! $user || empty($user->mpin_hash) || ! Hash::check(trim($data['mpin']), $user->mpin_hash)) {
             return response()->json(['message' => 'Invalid phone or MPIN'], 422);
         }
         if ($user->status !== 'active') {
@@ -116,7 +122,8 @@ class MemberController extends Controller
             ->where('member_id', $member->id)
             ->select('accounts.*', 'schemes.name as scheme_name', 'schemes.type as scheme_type',
                 'schemes.code as scheme_code', 'schemes.deposit_frequency', 'schemes.term_months',
-                DB::raw('COALESCE(accounts.custom_interest_rate, schemes.annual_rate) as effective_interest_rate'))
+                DB::raw('COALESCE(accounts.custom_interest_rate, schemes.annual_rate) as effective_interest_rate'),
+                DB::raw("COALESCE(accounts.interest_method, '" . ($member->interest_method ?? 'simple') . "', 'simple') as interest_method"))
             ->get()
             ->map(function ($acc) use ($rdDuesMap) {
                 $dueInfo = $rdDuesMap->get($acc->id);
@@ -177,6 +184,7 @@ class MemberController extends Controller
                 'rd_due_count' => (int) ($rdDueSummary?->due_count ?? 0),
                 'active_accounts' => $accounts->where('status', 'active')->count(),
                 'mcs_score' => $score, 'maximum_loan' => round($totalSavings * .85, 2),
+                'interest_method' => $member->interest_method ?? 'simple',
             ],
             'accounts' => $accounts, 'payments' => $payments,
             'receipts' => DB::table('receipts')->where('member_id', $member->id)->latest('id')->limit(50)->get(),
@@ -211,26 +219,31 @@ class MemberController extends Controller
     {
         $data = $request->validate([
             'scheme_id' => 'required|exists:schemes,id', 'opening_deposit' => 'required|numeric|min:1',
-            'share_count' => 'nullable|integer|min:1|max:100',
+            'share_count' => 'nullable|integer|min:0|max:100',
         ]);
         $member = $this->member($request);
         $scheme = DB::table('schemes')->where('id', $data['scheme_id'])->where('active', true)->firstOrFail();
-        $shares = (int) ($data['share_count'] ?? 1);
+        $isFd = $scheme->type === 'fd';
+        $shares = $isFd ? 0 : max(1, (int) ($data['share_count'] ?? 1));
         $calculatedShareDeposit = $shares * 500;
-        if (empty($data['opening_deposit']) || (in_array($scheme->type, ['savings', 'rd'], true) && (float) $data['opening_deposit'] < $calculatedShareDeposit)) {
+        if (! $isFd && (empty($data['opening_deposit']) || (in_array($scheme->type, ['savings', 'rd'], true) && (float) $data['opening_deposit'] < $calculatedShareDeposit))) {
             $data['opening_deposit'] = $calculatedShareDeposit;
         }
-        $minimum = in_array($scheme->type, ['savings', 'rd'], true) || in_array($scheme->code, ['SAVINGS', 'RD-MONTHLY'], true)
-            ? $calculatedShareDeposit
-            : (float) $scheme->minimum_amount;
+        $minimum = $isFd
+            ? max(1000.0, (float) $scheme->minimum_amount)
+            : (in_array($scheme->type, ['savings', 'rd'], true) || in_array($scheme->code, ['SAVINGS', 'RD-MONTHLY'], true)
+                ? $calculatedShareDeposit
+                : (float) $scheme->minimum_amount);
         if ((float) $data['opening_deposit'] < $minimum) {
             return response()->json(['message' => "Minimum amount is ₹".number_format($minimum, 2)], 422);
         }
         $id = DB::table('accounts')->insertGetId([
             'account_no' => 'AC'.now()->format('ymd').str_pad((string) random_int(1, 999999), 6, '0', STR_PAD_LEFT),
             'member_id' => $member->id, 'scheme_id' => $scheme->id, 'share_count' => $shares,
-            'monthly_commitment' => in_array($scheme->code, ['SAVINGS','RD-MONTHLY'], true) || $scheme->type === 'rd' ? 500 * $shares : 0,
-            'principal' => $data['opening_deposit'], 'balance' => 0, 'status' => 'pending',
+            'monthly_commitment' => (!$isFd && (in_array($scheme->code, ['SAVINGS','RD-MONTHLY'], true) || $scheme->type === 'rd')) ? 500 * $shares : 0,
+            'principal' => $data['opening_deposit'], 'balance' => 0,
+            'interest_method' => $member->interest_method ?? 'simple',
+            'status' => 'pending',
             'onboarding_status' => 'awaiting_review', 'created_at' => now(), 'updated_at' => now(),
         ]);
         $this->audit($request, 'account.requested', 'account', $id, $data);
@@ -363,6 +376,7 @@ class MemberController extends Controller
     public function applyLoan(Request $request)
     {
         $data = $request->validate([
+            'loan_category' => 'nullable|in:member_loan,additional_loan',
             'loan_type' => 'required|in:personal,business,emergency',
             'emi_frequency' => 'required|in:daily,weekly,monthly',
             'amount' => 'required|numeric|min:1000|max:5000000', 'monthly_income' => 'required|numeric|min:1',
@@ -372,23 +386,38 @@ class MemberController extends Controller
         if ($member->kyc_status !== 'approved') {
             return response()->json(['message' => 'Approved KYC is required'], 422);
         }
+        $hasActiveLoan = DB::table('loan_applications')->where('member_id', $member->id)
+            ->whereIn('status', ['submitted', 'under_review', 'approved', 'disbursed'])->exists();
+        $category = $hasActiveLoan ? 'additional_loan' : ($data['loan_category'] ?? 'member_loan');
+
         $totalSavings = (float) DB::table('accounts')->where('member_id', $member->id)->where('status', 'active')->sum('balance');
         $limit = round($totalSavings * .85, 2);
-        if ((float) $data['amount'] > $limit) {
+        if ($category === 'member_loan' && $data['loan_type'] !== 'emergency' && (float) $data['amount'] > $limit) {
             return response()->json(['message' => 'Requested amount exceeds 85% savings limit of ₹'.number_format($limit, 2)], 422);
         }
         $score = CreditScore::recalculate($member->id);
-        $id = DB::table('loan_applications')->insertGetId($data + [
+        $insertData = [
+            'loan_category' => $category,
+            'loan_type' => $data['loan_type'],
+            'emi_frequency' => $data['emi_frequency'],
+            'amount' => $data['amount'],
+            'monthly_income' => $data['monthly_income'],
+            'tenure_months' => $data['tenure_months'],
+            'purpose' => $data['purpose'],
+            'interest_method' => $member->interest_method ?? 'simple',
             'application_no' => 'LN'.now()->format('ymd').str_pad((string) random_int(1, 999999), 6, '0', STR_PAD_LEFT),
             'member_id' => $member->id, 'mcs_snapshot' => $score, 'status' => 'submitted',
             'created_at' => now(), 'updated_at' => now(),
-        ]);
-        $this->audit($request, 'loan.submitted', 'loan_application', $id, $data);
+        ];
+        $id = DB::table('loan_applications')->insertGetId($insertData);
+        $this->audit($request, 'loan.submitted', 'loan_application', $id, $data + ['loan_category' => $category]);
         return response()->json([
-            'message' => $data['loan_type'] === 'emergency'
-                ? 'Emergency loan submitted. Decision is due within 3 days.'
-                : 'Loan application submitted',
-            'id' => $id, 'maximum_eligible' => $limit,
+            'message' => $category === 'additional_loan'
+                ? 'Additional Loan application submitted for committee review.'
+                : ($data['loan_type'] === 'emergency'
+                    ? 'Emergency loan submitted. Decision is due within 3 days.'
+                    : 'Loan application submitted'),
+            'id' => $id, 'loan_category' => $category, 'maximum_eligible' => $limit,
         ], 201);
     }
 

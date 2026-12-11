@@ -9,10 +9,12 @@ Route::middleware('auth')->prefix('admin')->group(function(){
  Route::post('/staff',[AdminController::class,'createStaff']); Route::post('/staff/{id}',[AdminController::class,'updateStaff']);
  Route::post('/members/{id}/decision',[AdminController::class,'memberDecision']); Route::post('/loans/{id}/decision',[AdminController::class,'loanDecision']); Route::post('/accounts/{id}/decision',[AdminController::class,'accountDecision']);
  Route::post('/accounts',[AdminController::class,'createAccount']); Route::post('/accounts/{id}/interest',[AdminController::class,'updateInterest']);
+ Route::post('/members/{id}/interest',[AdminController::class,'updateMemberInterest']);
  Route::post('/payments/{id}/decision',[AdminController::class,'paymentDecision']); Route::post('/transactions',[AdminController::class,'postTransaction']);
  Route::post('/loans/offers',[AdminController::class,'createLoanOffer']);
  Route::post('/loans/apply',[AdminController::class,'createLoanApplication']);
  Route::get('/loans/{id}/document',[AdminController::class,'downloadLoanDocument']);
+ Route::get('/loans/{id}/print',[AdminController::class,'printLoanDocument']);
  Route::post('/loans/{id}/verify',[AdminController::class,'verifyLoanApplication']);
  Route::post('/loans/{id}/disburse',[AdminController::class,'disburseLoan']);
  Route::post('/loans/{id}/emi-payment',[AdminController::class,'recordEmiPayment']);
