@@ -875,16 +875,46 @@ function HomeScreen({
         <View style={[styles.kycBanner, { backgroundColor: "#fff5f5", borderColor: "#fca5a5" }]}>
           <Ionicons name="alert-circle" size={24} color={colors.red} />
           <View style={styles.kycBannerCopy}>
-            <Text style={[styles.kycBannerTitle, { color: colors.red }]}>RD Installment Due Alert</Text>
+            <Text style={[styles.kycBannerTitle, { color: colors.red }]}>
+              RD Installment Due Alert{Number(dashboard.profile.rd_overdue_count ?? 0) > 0 ? ` (${dashboard.profile.rd_overdue_count} Overdue)` : ""}
+            </Text>
             <Text style={styles.kycBannerText}>
-              You have {dashboard.profile.rd_due_count} pending installment{(dashboard.profile.rd_due_count ?? 0) > 1 ? "s" : ""} totaling ₹{Number(dashboard.profile.rd_due_amount ?? 0).toLocaleString("en-IN")}. Please clear dues to keep your account active and avoid fines.
+              You have {dashboard.profile.rd_due_count} pending RD installment{(dashboard.profile.rd_due_count ?? 0) > 1 ? "s" : ""} totaling ₹{Number(dashboard.profile.rd_due_amount ?? 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}. Please clear dues to keep your account active and avoid fines.
             </Text>
             <Pressable style={[styles.kycReuploadBtn, { backgroundColor: colors.red }]} onPress={() => setActiveTab("accounts")}>
-              <Text style={styles.kycReuploadBtnText}>View Accounts & Dues</Text>
+              <Text style={styles.kycReuploadBtnText}>View RD Accounts & Dues</Text>
             </Pressable>
           </View>
         </View>
       )}
+
+      {(() => {
+        const dueEmis = (dashboard.installments ?? []).filter((item: any) => ["due", "overdue", "partial"].includes(item.status));
+        const loanDueCount = Number(dashboard.profile.loan_due_count ?? dueEmis.length);
+        const loanDueAmt = Number(
+          dashboard.profile.loan_due_amount ??
+            dueEmis.reduce((s: number, i: any) => s + Math.max(0, Number(i.principal_due) + Number(i.interest_due) + Number(i.penalty_due) - Number(i.paid_amount)), 0)
+        );
+        const loanOverdueCount = Number(dashboard.profile.loan_overdue_count ?? dueEmis.filter((i: any) => i.status === "overdue").length);
+        if (loanDueCount <= 0) return null;
+        return (
+          <View style={[styles.kycBanner, { backgroundColor: loanOverdueCount > 0 ? "#fff5f5" : "#fffbeb", borderColor: loanOverdueCount > 0 ? "#fca5a5" : "#fcd34d" }]}>
+            <Ionicons name="warning" size={24} color={loanOverdueCount > 0 ? colors.red : "#b45309"} />
+            <View style={styles.kycBannerCopy}>
+              <Text style={[styles.kycBannerTitle, { color: loanOverdueCount > 0 ? colors.red : "#b45309" }]}>
+                Loan EMI Due Alert{loanOverdueCount > 0 ? ` (${loanOverdueCount} Overdue)` : " (Due Now)"}
+              </Text>
+              <Text style={[styles.kycBannerText, { color: loanOverdueCount > 0 ? "#7f1d1d" : "#78350f" }]}>
+                You have {loanDueCount} loan EMI{loanDueCount > 1 ? "s" : ""} due totaling ₹{loanDueAmt.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                {dashboard.profile.next_loan_due_on ? ` (Due: ${dashboard.profile.next_loan_due_on})` : ""}. Submit your payment UTR from the Loans tab.
+              </Text>
+              <Pressable style={[styles.kycReuploadBtn, { backgroundColor: loanOverdueCount > 0 ? colors.red : "#d97706" }]} onPress={() => setActiveTab("loan")}>
+                <Text style={styles.kycReuploadBtnText}>View & Pay Loan EMI</Text>
+              </Pressable>
+            </View>
+          </View>
+        );
+      })()}
 
       <View style={styles.balancePanel}>
         <Text style={styles.balanceLabel}>Total Society Balance</Text>
@@ -1352,10 +1382,13 @@ function RdScheduleModal({
 }) {
   if (!account) return null;
   const filtered = installments.filter((i) => i.account_id === account.id || i.account_no === account.account_no);
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const isCurrentlyDue = (i: RdInstallment) =>
+    i.status === "due" || i.status === "overdue" || (i.status === "partial" && i.due_on <= todayStr);
   const paidCount = filtered.filter((i) => i.status === "paid").length;
-  const dueCount = filtered.filter((i) => ["due", "overdue", "partial"].includes(i.status)).length;
+  const dueCount = filtered.filter(isCurrentlyDue).length;
   const totalDueAmount = filtered
-    .filter((i) => ["due", "overdue", "partial"].includes(i.status))
+    .filter(isCurrentlyDue)
     .reduce((sum, i) => sum + (Number(i.amount_due) + Number(i.penalty_due) - Number(i.paid_amount)), 0);
 
   return (
@@ -1514,7 +1547,22 @@ function LoanScreen({
         <ActionButton label="Submit Application" icon="send-outline" onPress={submitLoan} />
       </Panel>
 
-      <Panel title="Loan Tracking" icon="analytics-outline">
+      <Panel title="Loan Tracking & EMI Dues" icon="analytics-outline">
+        {(() => {
+          const allDueEmis = installments.filter((item) => ["due", "overdue", "partial"].includes(item.status));
+          const totalLoanDue = allDueEmis.reduce((s, item) => s + Math.max(0, Number(item.principal_due) + Number(item.interest_due) + Number(item.penalty_due) - Number(item.paid_amount)), 0);
+          if (allDueEmis.length === 0) return null;
+          return (
+            <View style={{ backgroundColor: "#fff5f5", borderColor: "#fca5a5", borderWidth: 1, borderRadius: 10, padding: 12, marginBottom: 12 }}>
+              <Text style={{ fontWeight: "800", color: colors.red, fontSize: 13 }}>
+                ⚠️ {allDueEmis.length} Loan Installment{allDueEmis.length > 1 ? "s" : ""} Due: ₹{totalLoanDue.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+              </Text>
+              <Text style={{ color: "#7f1d1d", fontSize: 12, marginTop: 2 }}>
+                Tap "Fill Due" on any pending installment below to populate its repayment amount.
+              </Text>
+            </View>
+          );
+        })()}
         {loans.map((loan) => (
           <View key={loan.id} style={styles.loanItem}>
             <View style={styles.loanTop}>
@@ -1531,7 +1579,47 @@ function LoanScreen({
             {Boolean(loan.is_offer)&&loan.status==="submitted"&&<View style={styles.choiceRow}><Pressable style={[styles.choice,styles.choiceActive]} onPress={()=>respondToOffer(loan.id,"accept")}><Text style={styles.choiceTextActive}>Accept offer</Text></Pressable><Pressable style={styles.choice} onPress={()=>respondToOffer(loan.id,"decline")}><Text style={styles.choiceText}>Decline</Text></Pressable></View>}
             {loan.loan_type==="emergency"&&["submitted","under_review"].includes(loan.status)&&<Text style={[styles.helperText,{color:colors.red}]}>Emergency decision due within 3 days of submission.</Text>}
             {["approved","disbursed"].includes(loan.status)&&<>
-              {installments.filter(item=>item.loan_id===loan.id&&item.status!=="paid").slice(0,3).map(item=><InfoRow key={item.id} label={`EMI #${item.installment_no} · ${item.due_on} · ${item.status}`} value={`₹${(Number(item.principal_due)+Number(item.interest_due)+Number(item.penalty_due)-Number(item.paid_amount)).toFixed(2)}`}/>)}
+              {installments
+                .filter((item) => item.loan_id === loan.id && item.status !== "paid")
+                .slice(0, 4)
+                .map((item) => {
+                  const dueAmt = Math.max(0, Number(item.principal_due) + Number(item.interest_due) + Number(item.penalty_due) - Number(item.paid_amount));
+                  const isDueOrOverdue = ["due", "overdue", "partial"].includes(item.status);
+                  return (
+                    <View
+                      key={item.id}
+                      style={[
+                        { padding: 8, borderRadius: 8, marginTop: 6, flexDirection: "row", alignItems: "center", justifyContent: "space-between", borderWidth: 1 },
+                        item.status === "overdue"
+                          ? { backgroundColor: "#fff5f5", borderColor: "#fca5a5" }
+                          : isDueOrOverdue
+                          ? { backgroundColor: "#fffbeb", borderColor: "#fcd34d" }
+                          : { backgroundColor: "#f8fafc", borderColor: "#e2e8f0" }
+                      ]}
+                    >
+                      <View style={{ flex: 1, paddingRight: 8 }}>
+                        <Text style={{ fontSize: 12.5, fontWeight: "700", color: item.status === "overdue" ? colors.red : colors.ink }}>
+                          EMI #{item.installment_no} · {item.due_on} ({item.status.toUpperCase()})
+                        </Text>
+                        <Text style={{ fontSize: 12, color: colors.muted }}>
+                          Payable: ₹{dueAmt.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
+                          {Number(item.penalty_due) > 0 ? ` (incl. ₹${Number(item.penalty_due).toFixed(2)} fine)` : ""}
+                        </Text>
+                      </View>
+                      <Pressable
+                        onPress={() =>
+                          setRepaymentForms((prev) => ({
+                            ...prev,
+                            [loan.id]: { amount: dueAmt.toFixed(2), utr: prev[loan.id]?.utr ?? "" }
+                          }))
+                        }
+                        style={{ backgroundColor: isDueOrOverdue ? colors.red : colors.navy, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 }}
+                      >
+                        <Text style={{ color: "#ffffff", fontSize: 11, fontWeight: "700" }}>Fill Due</Text>
+                      </Pressable>
+                    </View>
+                  );
+                })}
               <FormInput label="Repayment amount" value={repaymentForms[loan.id]?.amount??""} keyboardType="numeric" onChangeText={(amount)=>setRepaymentForms(prev=>({...prev,[loan.id]:{amount,utr:prev[loan.id]?.utr??""}}))}/>
               <FormInput label="Payment UTR" value={repaymentForms[loan.id]?.utr??""} autoCapitalize="characters" onChangeText={(utr)=>setRepaymentForms(prev=>({...prev,[loan.id]:{amount:prev[loan.id]?.amount??"",utr}}))}/>
               <ActionButton label="Submit Repayment" icon="card-outline" onPress={()=>submitRepayment(loan.id,Number(repaymentForms[loan.id]?.amount),repaymentForms[loan.id]?.utr??"")}/>

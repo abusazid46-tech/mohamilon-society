@@ -99,13 +99,20 @@ class MemberController extends Controller
     public function dashboard(Request $request)
     {
         $member = $this->member($request);
-        FinancialAutomation::syncRdDues();
+        FinancialAutomation::syncAllDues();
         $score = CreditScore::recalculate($member->id);
+
+        $rdDueFilter = function ($q) {
+            $q->whereIn('rd_installments.status', ['due', 'overdue'])
+              ->orWhere(function ($q2) {
+                  $q2->where('rd_installments.status', 'partial')->whereDate('rd_installments.due_on', '<=', today());
+              });
+        };
 
         $rdDuesMap = DB::table('rd_installments')
             ->join('accounts', 'accounts.id', '=', 'rd_installments.account_id')
             ->where('accounts.member_id', $member->id)
-            ->whereIn('rd_installments.status', ['due', 'overdue', 'partial'])
+            ->where($rdDueFilter)
             ->select('rd_installments.account_id', DB::raw('COALESCE(SUM(amount_due + penalty_due - paid_amount), 0) as total_due'), DB::raw('COUNT(*) as due_count'))
             ->groupBy('rd_installments.account_id')
             ->get()
@@ -114,8 +121,20 @@ class MemberController extends Controller
         $rdDueSummary = DB::table('rd_installments')
             ->join('accounts', 'accounts.id', '=', 'rd_installments.account_id')
             ->where('accounts.member_id', $member->id)
-            ->whereIn('rd_installments.status', ['due', 'overdue', 'partial'])
-            ->selectRaw('COUNT(*) as due_count, COALESCE(SUM(amount_due + penalty_due - paid_amount), 0) as total_due_amount')
+            ->where($rdDueFilter)
+            ->selectRaw('COUNT(*) as due_count, COALESCE(SUM(amount_due + penalty_due - paid_amount), 0) as total_due_amount, SUM(CASE WHEN rd_installments.status="overdue" OR rd_installments.due_on < CURRENT_DATE THEN 1 ELSE 0 END) as overdue_count')
+            ->first();
+
+        $loanDueSummary = DB::table('loan_installments')
+            ->join('loan_applications', 'loan_applications.id', '=', 'loan_installments.loan_id')
+            ->where('loan_applications.member_id', $member->id)
+            ->where(function ($q) {
+                $q->whereIn('loan_installments.status', ['due', 'overdue'])
+                  ->orWhere(function ($q2) {
+                      $q2->where('loan_installments.status', 'partial')->whereDate('loan_installments.due_on', '<=', today());
+                  });
+            })
+            ->selectRaw('COUNT(*) as due_count, COALESCE(SUM(principal_due + interest_due + penalty_due - paid_amount), 0) as total_due_amount, SUM(CASE WHEN loan_installments.status="overdue" OR loan_installments.due_on < CURRENT_DATE THEN 1 ELSE 0 END) as overdue_count, MIN(loan_installments.due_on) as earliest_due_on')
             ->first();
 
         $accounts = DB::table('accounts')->join('schemes', 'schemes.id', '=', 'accounts.scheme_id')
@@ -182,6 +201,11 @@ class MemberController extends Controller
                 'rd_balance' => (string) $rdBalance,
                 'rd_due_amount' => (float) ($rdDueSummary?->total_due_amount ?? 0),
                 'rd_due_count' => (int) ($rdDueSummary?->due_count ?? 0),
+                'rd_overdue_count' => (int) ($rdDueSummary?->overdue_count ?? 0),
+                'loan_due_amount' => (float) ($loanDueSummary?->total_due_amount ?? 0),
+                'loan_due_count' => (int) ($loanDueSummary?->due_count ?? 0),
+                'loan_overdue_count' => (int) ($loanDueSummary?->overdue_count ?? 0),
+                'next_loan_due_on' => $loanDueSummary?->earliest_due_on ?? null,
                 'active_accounts' => $accounts->where('status', 'active')->count(),
                 'mcs_score' => $score, 'maximum_loan' => round($totalSavings * .85, 2),
                 'interest_method' => $member->interest_method ?? 'simple',
@@ -191,14 +215,18 @@ class MemberController extends Controller
             'loans' => DB::table('loan_applications')->where('member_id', $member->id)->latest()->get(),
             'installments' => DB::table('loan_installments')->join('loan_applications','loan_applications.id','=','loan_installments.loan_id')
                 ->where('loan_applications.member_id',$member->id)
-                ->select('loan_installments.*','loan_applications.application_no')->orderBy('due_on')->limit(200)->get(),
+                ->select('loan_installments.*','loan_applications.application_no')
+                ->orderByRaw("CASE WHEN loan_installments.status = 'overdue' THEN 0 WHEN loan_installments.status = 'due' THEN 1 WHEN loan_installments.status = 'partial' THEN 2 WHEN loan_installments.status = 'scheduled' THEN 3 ELSE 4 END")
+                ->orderBy('due_on')->limit(200)->get(),
             'repayments' => DB::table('loan_repayments')->join('loan_applications','loan_applications.id','=','loan_repayments.loan_id')
                 ->where('loan_applications.member_id',$member->id)
                 ->select('loan_repayments.*','loan_applications.application_no')->latest('loan_repayments.id')->get(),
             'notifications' => DB::table('member_notifications')->where('user_id',$request->user()->id)
                 ->latest('id')->limit(50)->get(),
             'rd_installments' => DB::table('rd_installments')->join('accounts','accounts.id','=','rd_installments.account_id')
-                ->where('accounts.member_id', $member->id)->select('rd_installments.*', 'accounts.account_no')->orderBy('due_on')->limit(100)->get(),
+                ->where('accounts.member_id', $member->id)->select('rd_installments.*', 'accounts.account_no')
+                ->orderByRaw("CASE WHEN rd_installments.status = 'overdue' THEN 0 WHEN rd_installments.status = 'due' THEN 1 WHEN rd_installments.status = 'partial' THEN 2 WHEN rd_installments.status = 'scheduled' THEN 3 ELSE 4 END")
+                ->orderBy('due_on')->limit(200)->get(),
             'profit_earned' => (float) DB::table('interest_postings')->join('accounts','accounts.id','=','interest_postings.account_id')
                 ->where('accounts.member_id', $member->id)->sum('interest_amount'),
             'penalties_due' => (float) DB::table('loan_installments')->join('loan_applications','loan_applications.id','=','loan_installments.loan_id')

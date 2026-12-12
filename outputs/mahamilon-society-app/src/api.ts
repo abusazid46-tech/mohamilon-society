@@ -11,12 +11,12 @@ export function setOnUnauthorizedHandler(handler: (() => void) | null) {
 
 const sessionStore = {
   get: async () => Platform.OS === "web" ? globalThis.localStorage?.getItem(TOKEN_KEY) ?? null : SecureStore.getItemAsync(TOKEN_KEY),
-  set: async (value:string) => { if(Platform.OS === "web") globalThis.localStorage?.setItem(TOKEN_KEY,value); else await SecureStore.setItemAsync(TOKEN_KEY,value); },
-  remove: async () => { if(Platform.OS === "web") globalThis.localStorage?.removeItem(TOKEN_KEY); else await SecureStore.deleteItemAsync(TOKEN_KEY); }
+  set: async (value: string) => { if (Platform.OS === "web") globalThis.localStorage?.setItem(TOKEN_KEY, value); else await SecureStore.setItemAsync(TOKEN_KEY, value); },
+  remove: async () => { if (Platform.OS === "web") globalThis.localStorage?.removeItem(TOKEN_KEY); else await SecureStore.deleteItemAsync(TOKEN_KEY); }
 };
 
 export class ApiError extends Error {
-  constructor(message:string, public status:number, public fields?:Record<string,string[]>){
+  constructor(message: string, public status: number, public fields?: Record<string, string[]>) {
     super(message);
   }
 }
@@ -122,6 +122,11 @@ export type Dashboard = {
     rd_balance?: string;
     rd_due_amount?: number;
     rd_due_count?: number;
+    rd_overdue_count?: number;
+    loan_due_amount?: number;
+    loan_due_count?: number;
+    loan_overdue_count?: number;
+    next_loan_due_on?: string | null;
     active_accounts: number;
     mcs_score: number;
     maximum_loan: number;

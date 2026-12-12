@@ -217,6 +217,9 @@ final class TransactionManager
                 $entryDate->toDateTimeString()
             );
 
+            // 4b. Sync RD installments if this account is an RD scheme
+            self::reconcileRdInstallmentsOnDeposit($accountId, $amount, $entryDate);
+
             // 5. Send Notification
             MemberNotifier::send(
                 $member->user_id,
@@ -319,6 +322,9 @@ final class TransactionManager
                 $staffId,
                 $entryDate->toDateTimeString()
             );
+
+            // 4b. Sync RD installments if this account is an RD scheme
+            self::reconcileRdInstallmentsOnDeposit($accountId, $amount, $entryDate);
 
             // 5. Send Notification
             MemberNotifier::send(
@@ -1090,6 +1096,10 @@ final class TransactionManager
                 'updated_at' => now(),
             ]);
 
+            if ($direction === 'credit') {
+                self::reconcileRdInstallmentsOnDeposit($account->id, $amount, $entryDate);
+            }
+
             CreditScore::recalculate($account->member_id);
 
             return [
@@ -1102,5 +1112,52 @@ final class TransactionManager
                 'interest_rate' => $accrued['rate'] ?? 0.0,
             ];
         });
+    }
+
+    /**
+     * Marks pending/due/overdue RD installments as paid when money is deposited into an RD account.
+     */
+    private static function reconcileRdInstallmentsOnDeposit(int $accountId, float $amount, Carbon $entryDate): void
+    {
+        if ($amount <= 0) {
+            return;
+        }
+        $schemeType = DB::table('accounts')->join('schemes', 'schemes.id', '=', 'accounts.scheme_id')
+            ->where('accounts.id', $accountId)->value('schemes.type');
+        if ($schemeType !== 'rd') {
+            return;
+        }
+        $remaining = round($amount, 2);
+        $installments = DB::table('rd_installments')
+            ->where('account_id', $accountId)
+            ->whereIn('status', ['overdue', 'due', 'partial', 'scheduled'])
+            ->orderBy('installment_no')
+            ->get();
+
+        foreach ($installments as $inst) {
+            if ($remaining <= 0) {
+                break;
+            }
+            $totalDue = round((float) $inst->amount_due + (float) $inst->penalty_due - (float) $inst->paid_amount, 2);
+            if ($totalDue <= 0) {
+                continue;
+            }
+            if ($remaining + 0.009 >= $totalDue) {
+                DB::table('rd_installments')->where('id', $inst->id)->update([
+                    'paid_amount' => round((float) $inst->paid_amount + $totalDue, 2),
+                    'status' => 'paid',
+                    'paid_at' => $entryDate,
+                    'updated_at' => now(),
+                ]);
+                $remaining = round($remaining - $totalDue, 2);
+            } else {
+                DB::table('rd_installments')->where('id', $inst->id)->update([
+                    'paid_amount' => round((float) $inst->paid_amount + $remaining, 2),
+                    'status' => 'partial',
+                    'updated_at' => now(),
+                ]);
+                $remaining = 0.0;
+            }
+        }
     }
 }

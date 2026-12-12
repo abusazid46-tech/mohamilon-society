@@ -267,16 +267,33 @@ class AdminController extends Controller
             }
         }
 
-        // Real-time synchronization of RD dues and overdue statuses
-        FinancialAutomation::syncRdDues();
+        // Real-time synchronization of RD schedules, RD dues, and Loan installment dues
+        FinancialAutomation::syncAllDues();
+
+        $rdDueFilter = function ($q) {
+            $q->whereIn('rd_installments.status', ['due', 'overdue'])
+              ->orWhere(function ($q2) {
+                  $q2->where('rd_installments.status', 'partial')->whereDate('rd_installments.due_on', '<=', today());
+              });
+        };
 
         $rdDueSummary = DB::table('rd_installments')
-            ->whereIn('status', ['due', 'overdue', 'partial'])
+            ->where($rdDueFilter)
             ->selectRaw('COUNT(*) as due_count, COALESCE(SUM(amount_due + penalty_due - paid_amount), 0) as total_due_amount, SUM(CASE WHEN status="overdue" THEN 1 ELSE 0 END) as overdue_count')
             ->first();
 
+        $loanDueSummary = DB::table('loan_installments')
+            ->where(function ($q) {
+                $q->whereIn('status', ['due', 'overdue'])
+                  ->orWhere(function ($q2) {
+                      $q2->where('status', 'partial')->whereDate('due_on', '<=', today());
+                  });
+            })
+            ->selectRaw('COUNT(*) as due_count, COALESCE(SUM(principal_due + interest_due + penalty_due - paid_amount), 0) as total_due_amount, SUM(CASE WHEN status="overdue" OR due_on < CURRENT_DATE THEN 1 ELSE 0 END) as overdue_count')
+            ->first();
+
         $rdDuesMap = DB::table('rd_installments')
-            ->whereIn('status', ['due', 'overdue', 'partial'])
+            ->where($rdDueFilter)
             ->select('account_id', DB::raw('COALESCE(SUM(amount_due + penalty_due - paid_amount), 0) as total_due'), DB::raw('COUNT(*) as due_count'))
             ->groupBy('account_id')
             ->get()
@@ -291,7 +308,9 @@ class AdminController extends Controller
                 'pending_payments' => DB::table('payments')->where('status', 'submitted')->count(),
                 'pending_loans' => DB::table('loan_applications')->whereIn('status', ['submitted','under_review'])->count(),
                 'pending_repayments' => DB::table('loan_repayments')->where('status','submitted')->count(),
-                'overdue_installments' => DB::table('loan_installments')->where('status','overdue')->count(),
+                'overdue_installments' => (int) ($loanDueSummary->overdue_count ?? 0),
+                'loan_due_amount' => (float) ($loanDueSummary->total_due_amount ?? 0),
+                'loan_due_count' => (int) ($loanDueSummary->due_count ?? 0),
                 'rd_due_amount' => (float) ($rdDueSummary->total_due_amount ?? 0),
                 'rd_due_count' => (int) ($rdDueSummary->due_count ?? 0),
                 'rd_overdue_count' => (int) ($rdDueSummary->overdue_count ?? 0),
@@ -396,9 +415,18 @@ class AdminController extends Controller
                 )->latest('receipts.id')->limit(100)->get(),
             'rdInstallments' => DB::table('rd_installments')->join('accounts','accounts.id','=','rd_installments.account_id')
                 ->join('members','members.id','=','accounts.member_id')->join('users','users.id','=','members.user_id')
-                ->select('rd_installments.*','accounts.account_no','users.name')
+                ->select(
+                    'rd_installments.*',
+                    'accounts.account_no',
+                    'users.name',
+                    'members.member_no',
+                    'users.phone',
+                    DB::raw('(rd_installments.amount_due + rd_installments.penalty_due - rd_installments.paid_amount) as remaining_due'),
+                    DB::raw('CASE WHEN rd_installments.due_on < CURRENT_DATE THEN DATEDIFF(CURRENT_DATE, rd_installments.due_on) ELSE 0 END as days_overdue')
+                )
                 ->whereIn('rd_installments.status',['scheduled','due','partial','overdue'])
-                ->orderBy('rd_installments.due_on')->limit(100)->get(),
+                ->orderByRaw("CASE WHEN rd_installments.status = 'overdue' THEN 0 WHEN rd_installments.status = 'due' THEN 1 WHEN rd_installments.status = 'partial' THEN 2 ELSE 3 END")
+                ->orderBy('rd_installments.due_on')->limit(200)->get(),
             'fdAccounts' => DB::table('accounts')->join('schemes','schemes.id','=','accounts.scheme_id')
                 ->join('members','members.id','=','accounts.member_id')->join('users','users.id','=','members.user_id')
                 ->where('schemes.type','fd')->select('accounts.*','users.name','members.member_no','schemes.annual_rate','schemes.name as scheme_name')
@@ -905,6 +933,32 @@ class AdminController extends Controller
                     'updated_at' => now(),
                 ]);
                 $account = DB::table('accounts')->where('id', $payment->account_id)->first();
+                $activatedScheme = DB::table('schemes')->where('id', $account->scheme_id)->first();
+                if ($activatedScheme && $activatedScheme->type === 'rd' && DB::table('rd_installments')->where('account_id', $account->id)->doesntExist()) {
+                    $freq = strtolower((string) ($activatedScheme->deposit_frequency ?: 'monthly'));
+                    $instAmt = (float) ($account->monthly_commitment > 0 ? $account->monthly_commitment : $payment->amount);
+                    $rate = (float) ($account->custom_interest_rate ?? $activatedScheme->annual_rate ?? 8.0);
+                    DepositCalculator::generateRdSchedule(
+                        (int) $account->id,
+                        $instAmt,
+                        $termMonths,
+                        $rate,
+                        $openedOn->toDateString(),
+                        $freq,
+                        $freq === 'daily' ? ($termMonths === 12 ? 365 : $termMonths * 30) : null,
+                        (string) ($account->interest_method ?? 'simple')
+                    );
+                    $firstRdInst = DB::table('rd_installments')->where('account_id', $account->id)->orderBy('installment_no')->first();
+                    if ($firstRdInst) {
+                        DB::table('rd_installments')->where('id', $firstRdInst->id)->update([
+                            'paid_amount' => round((float) $payment->amount, 2),
+                            'status' => (float) $payment->amount >= (float) $firstRdInst->amount_due ? 'paid' : 'partial',
+                            'paid_at' => now(),
+                            'updated_at' => now(),
+                        ]);
+                    }
+                    FinancialAutomation::syncRdDues();
+                }
                 $receipt = ReceiptService::generate(
                     $account->member_id,
                     (float)$payment->amount,

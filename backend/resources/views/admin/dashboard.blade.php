@@ -773,22 +773,22 @@
                 </div>
             </a>
 
-            <a href="#loans" style="text-decoration:none">
-                <div class="stat-card" style="{{ $metrics['overdue_installments'] > 0 ? 'border-color:#fca5a5;background:#fff5f5' : '' }}">
+            <a href="#loan-emi-due" style="text-decoration:none">
+                <div class="stat-card" style="{{ ($metrics['loan_due_count'] ?? 0) > 0 ? 'border-color:#fca5a5;background:#fff5f5' : '' }}">
                     <div class="stat-icon icon-red"><i class="bi bi-exclamation-triangle-fill"></i></div>
                     <div class="stat-content">
-                        <h4 style="{{ $metrics['overdue_installments'] > 0 ? 'color:var(--red)' : '' }}">{{ $metrics['overdue_installments'] }}</h4>
-                        <span>Overdue Installments</span>
+                        <h4 style="{{ ($metrics['loan_due_count'] ?? 0) > 0 ? 'color:var(--red)' : '' }}">{!! $fmt($metrics['loan_due_amount'] ?? 0) !!}</h4>
+                        <span>Loan EMI Dues ({{ $metrics['loan_due_count'] ?? 0 }}{{ ($metrics['overdue_installments'] ?? 0) > 0 ? ' · ' . $metrics['overdue_installments'] . ' Overdue' : '' }})</span>
                     </div>
                 </div>
             </a>
 
-            <a href="#deposits" style="text-decoration:none">
+            <a href="#deposits" onclick="setTimeout(function(){document.getElementById('rd-dues-section')?.scrollIntoView({behavior:'smooth'});},80);" style="text-decoration:none">
                 <div class="stat-card" style="{{ ($metrics['rd_due_count'] ?? 0) > 0 ? 'border-color:#fca5a5;background:#fff5f5' : '' }}">
                     <div class="stat-icon icon-amber"><i class="bi bi-calendar2-x"></i></div>
                     <div class="stat-content">
-                        <h4 style="{{ ($metrics['rd_overdue_count'] ?? 0) > 0 ? 'color:var(--red)' : '' }}">{!! $fmt($metrics['rd_due_amount'] ?? 0) !!}</h4>
-                        <span>RD Dues Pending ({{ $metrics['rd_due_count'] ?? 0 }})</span>
+                        <h4 style="{{ ($metrics['rd_due_count'] ?? 0) > 0 ? 'color:var(--red)' : '' }}">{!! $fmt($metrics['rd_due_amount'] ?? 0) !!}</h4>
+                        <span>RD Dues Pending ({{ $metrics['rd_due_count'] ?? 0 }}{{ ($metrics['rd_overdue_count'] ?? 0) > 0 ? ' · ' . $metrics['rd_overdue_count'] . ' Overdue' : '' }})</span>
                     </div>
                 </div>
             </a>
@@ -842,6 +842,80 @@
                     </div>
                 </div>
             </a>
+        </div>
+
+        @php
+            $overviewRdDues = collect($rdInstallments)->filter(fn($r) => in_array($r->status, ['overdue', 'due', 'partial'], true))->values();
+            $overviewLoanDues = collect($installments)->filter(fn($l) => in_array($l->status, ['overdue', 'due', 'partial'], true))->values();
+        @endphp
+
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; margin-top: 20px;">
+            <div style="background: #ffffff; border: 1px solid {{ $overviewLoanDues->isNotEmpty() ? '#fca5a5' : '#e2e8f0' }}; border-radius: 10px; padding: 16px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap;">
+                    <div>
+                        <h3 style="margin:0;font-size:15px;font-weight:800;color:#0f172a;">Loan EMI Dues &amp; Overdue</h3>
+                        <small class="muted">{{ $metrics['loan_due_count'] ?? 0 }} pending EMIs · Total {!! $fmt($metrics['loan_due_amount'] ?? 0) !!}</small>
+                    </div>
+                    <a href="#loan-emi-due" class="button" style="padding:5px 10px;font-size:11px;">View All Loan Dues</a>
+                </div>
+                <table style="font-size:12px;">
+                    <thead>
+                        <tr><th>Borrower / Loan</th><th>EMI</th><th>Due Date</th><th>Balance</th><th>Action</th></tr>
+                    </thead>
+                    <tbody>
+                    @forelse($overviewLoanDues->take(8) as $dl)
+                        <tr>
+                            <td><b>{{ $dl->name }}</b><br><small class="muted">{{ $dl->application_no }}</small></td>
+                            <td>#{{ $dl->installment_no }}<br><span class="badge {{ $dl->status==='overdue' ? 'rejected' : 'pending' }}">{{ $dl->days_overdue > 0 ? $dl->days_overdue.'d Late' : 'Due Today' }}</span></td>
+                            <td>{{ $dl->due_on }}</td>
+                            <td><b style="color:var(--red);">&#8377;{{ number_format((float)$dl->total_outstanding, 2) }}</b></td>
+                            <td>
+                                <button type="button" class="button success" style="padding:3px 8px;font-size:11px;" onclick="window.location.hash='#loan-emi-pay'; setTimeout(function(){ const sel=document.getElementById('emi-loan-select'); if(sel){ sel.value='{{ $dl->loan_id }}'; sel.dispatchEvent(new Event('change')); } const amt=document.getElementById('emi-collect-amount'); if(amt){ amt.value='{{ number_format((float)$dl->total_outstanding, 2, '.', '') }}'; } }, 80);">Pay</button>
+                            </td>
+                        </tr>
+                    @empty
+                        <tr><td colspan="5" class="muted" style="text-align:center;padding:14px;">All loan installments are up to date.</td></tr>
+                    @endforelse
+                    </tbody>
+                </table>
+            </div>
+
+            <div style="background: #ffffff; border: 1px solid {{ $overviewRdDues->isNotEmpty() ? '#fcd34d' : '#e2e8f0' }}; border-radius: 10px; padding: 16px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap;">
+                    <div>
+                        <h3 style="margin:0;font-size:15px;font-weight:800;color:#0f172a;">RD Installments Due &amp; Overdue</h3>
+                        <small class="muted">{{ $metrics['rd_due_count'] ?? 0 }} pending installments · Total {!! $fmt($metrics['rd_due_amount'] ?? 0) !!}</small>
+                    </div>
+                    <a href="#deposits" onclick="setTimeout(function(){document.getElementById('rd-dues-section')?.scrollIntoView({behavior:'smooth'});},80);" class="button" style="padding:5px 10px;font-size:11px;">View All RD Dues</a>
+                </div>
+                <table style="font-size:12px;">
+                    <thead>
+                        <tr><th>Member / RD Acc</th><th>Inst</th><th>Due Date</th><th>Due Amt</th><th>Action</th></tr>
+                    </thead>
+                    <tbody>
+                    @forelse($overviewRdDues->take(8) as $dr)
+                        <tr>
+                            <td><b>{{ $dr->name }}</b><br><small class="muted">{{ $dr->account_no }}</small></td>
+                            <td>#{{ $dr->installment_no }}<br><span class="badge {{ $dr->status==='overdue' ? 'rejected' : 'pending' }}">{{ ($dr->days_overdue ?? 0) > 0 ? $dr->days_overdue.'d Late' : 'Due Today' }}</span></td>
+                            <td>{{ $dr->due_on }}</td>
+                            <td><b style="color:var(--red);">&#8377;{{ number_format((float)($dr->remaining_due ?? ($dr->amount_due + $dr->penalty_due - $dr->paid_amount)), 2) }}</b></td>
+                            <td>
+                                @if($can('deposit.create'))
+                                <form method="post" action="/admin/rd-installments/{{$dr->id}}/pay" style="display:inline;margin:0">@csrf
+                                    <input type="hidden" name="payment_mode" value="cash">
+                                    <button class="success" style="padding:3px 8px;font-size:11px;">Collect</button>
+                                </form>
+                                @else
+                                <span class="muted">View only</span>
+                                @endif
+                            </td>
+                        </tr>
+                    @empty
+                        <tr><td colspan="5" class="muted" style="text-align:center;padding:14px;">All RD installments are up to date.</td></tr>
+                    @endforelse
+                    </tbody>
+                </table>
+            </div>
         </div>
     </section>
 
@@ -2031,21 +2105,24 @@
         </script>
         @endif
 
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 24px; margin-bottom: 10px;">
-            <h3 style="margin: 0;">Due / Overdue RD Installments</h3>
+        <div id="rd-dues-section" style="display: flex; justify-content: space-between; align-items: center; margin-top: 24px; margin-bottom: 10px; gap: 10px; flex-wrap: wrap;">
+            <div>
+                <h3 style="margin: 0;">Due / Overdue RD Installments</h3>
+                <small class="muted">{{ $metrics['rd_due_count'] ?? 0 }} pending ({!! $fmt($metrics['rd_due_amount'] ?? 0) !!}) · {{ $metrics['rd_overdue_count'] ?? 0 }} overdue</small>
+            </div>
             <div style="position: relative; width: 260px;">
                 <i class="bi bi-search" style="position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: #94a3b8; font-size: 12px;"></i>
                 <input type="text" placeholder="Search RD by ID or Name..." oninput="filterRdInstallments(this.value)" style="width: 100%; padding: 6px 10px 6px 28px; font-size: 12px; border: 1px solid #cbd5e1; border-radius: 5px; box-sizing: border-box;">
             </div>
         </div>
-        <table><thead><tr style="background:#0284c7;color:white;"><th style="color:white;">Account / Member</th><th style="color:white;">Installment</th><th style="color:white;">Due Date</th><th style="color:white;">Amount</th><th style="color:white;">Status</th><th style="color:white;">Action</th></tr></thead><tbody id="rdInstallmentsTableBody">
+        <table><thead><tr style="background:#0284c7;color:white;"><th style="color:white;">Account / Member</th><th style="color:white;">Installment</th><th style="color:white;">Due Date</th><th style="color:white;">Amount Due</th><th style="color:white;">Status</th><th style="color:white;">Action</th></tr></thead><tbody id="rdInstallmentsTableBody">
         @forelse($rdInstallments as $inst)
         <tr class="rd-inst-row" data-search="{{ strtolower($inst->account_no . ' ' . $inst->name) }}">
             <td>{{$inst->account_no}}<br><b>{{$inst->name}}</b></td>
             <td>Installment #{{$inst->installment_no}}</td>
-            <td>{{$inst->due_on}}</td>
-            <td>&#8377;{{number_format($inst->amount_due, 2)}}</td>
-            <td><span class="badge {{$inst->status==='overdue'?'rejected':($inst->status==='due'?'active':'')}}">{{$inst->status}}</span></td>
+            <td>{{$inst->due_on}} @if(($inst->days_overdue ?? 0) > 0)<br><small style="color:var(--red);font-weight:700;">{{ $inst->days_overdue }}d overdue</small>@endif</td>
+            <td><b>&#8377;{{number_format((float)($inst->remaining_due ?? ($inst->amount_due + $inst->penalty_due - $inst->paid_amount)), 2)}}</b></td>
+            <td><span class="badge {{$inst->status==='overdue'?'rejected':($inst->status==='due' || $inst->status==='partial'?'pending':'')}}">{{$inst->status}}</span></td>
             <td>
                 <div style="display: flex; gap: 4px; align-items: center; flex-wrap: wrap;">
                     @if($can('deposit.create'))
@@ -3785,12 +3862,17 @@
     <section id="loan-emi-due" class="card section" style="padding: 24px;">
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:18px;">
             <div style="border-left: 3px solid #dc2626; padding-left: 10px;">
-                <h2 style="font-size: 18px; font-weight: 800; color: #0f172a; margin: 0 0 4px;">EMI Due & Overdue Report</h2>
-                <span class="muted" style="font-size: 12px;">Overdue tracking with 1-click WhatsApp, SMS & App Push automated reminders</span>
+                <h2 style="font-size: 18px; font-weight: 800; color: #0f172a; margin: 0 0 4px;">EMI Due &amp; Overdue Report</h2>
+                <span class="muted" style="font-size: 12px;">Live due &amp; overdue tracking with 1-click Pay, WhatsApp, SMS &amp; App Push reminders</span>
             </div>
-            <span class="badge rejected" style="font-size: 13px; padding: 6px 14px;">
-                {{$installments->where('days_overdue', '>', 0)->count()}} Overdue Accounts
-            </span>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                <span class="badge pending" style="font-size: 12px; padding: 6px 12px;">
+                    {{$installments->count()}} Due EMIs ({!! $fmt($metrics['loan_due_amount'] ?? 0) !!})
+                </span>
+                <span class="badge rejected" style="font-size: 12px; padding: 6px 12px;">
+                    {{$installments->where('days_overdue', '>', 0)->count()}} Overdue
+                </span>
+            </div>
         </div>
 
         <div style="border: 1px solid #fecdd3; border-radius: 8px; overflow-x: auto; background: white;">
@@ -3801,29 +3883,41 @@
                         <th>Loan Number</th>
                         <th>EMI Number</th>
                         <th>Due Date</th>
-                        <th>Days Overdue</th>
+                        <th>Status / Overdue</th>
                         <th>Penalty</th>
                         <th>Total Outstanding</th>
-                        <th>Reminder Options</th>
+                        <th>Collect &amp; Reminders</th>
                     </tr>
                 </thead>
                 <tbody>
-                @forelse($overdueInstallments as $ov)
+                @forelse($installments as $ov)
                 @php
-                    $cleanPhone = preg_replace('/[^0-9]/', '', $ov->phone);
-                    $waText = urlencode("Dear {$ov->name}, your EMI #{$ov->installment_no} for loan {$ov->application_no} of Rs. " . number_format($ov->total_outstanding, 2) . " was due on {$ov->due_on} and is {$ov->days_overdue} days overdue. Please pay at the earliest. - Mahamilon Society");
-                    $smsText = urlencode("Dear {$ov->name}, EMI #{$ov->installment_no} for loan {$ov->application_no} (Rs. " . number_format($ov->total_outstanding, 2) . ") is {$ov->days_overdue} days overdue. - Mahamilon Society");
+                    $cleanPhone = preg_replace('/[^0-9]/', '', (string)$ov->phone);
+                    $statusText = $ov->days_overdue > 0 ? "{$ov->days_overdue} days overdue" : "due today";
+                    $waText = urlencode("Dear {$ov->name}, your EMI #{$ov->installment_no} for loan {$ov->application_no} of Rs. " . number_format($ov->total_outstanding, 2) . " was due on {$ov->due_on} ({$statusText}). Please pay at the earliest. - Mahamilon Society");
+                    $smsText = urlencode("Dear {$ov->name}, EMI #{$ov->installment_no} for loan {$ov->application_no} (Rs. " . number_format($ov->total_outstanding, 2) . ") is {$statusText}. - Mahamilon Society");
                 @endphp
                 <tr>
                     <td><b>{{$ov->name}}</b><br><small class="muted">{{$ov->member_no}} · {{$ov->phone}}</small></td>
                     <td><b>{{$ov->application_no}}</b></td>
                     <td><b>#{{$ov->installment_no}}</b></td>
                     <td>{{$ov->due_on}}</td>
-                    <td><span class="badge rejected" style="font-size:12px">⚠️ {{$ov->days_overdue}} Days Overdue</span></td>
+                    <td>
+                        @if($ov->days_overdue > 0 || $ov->status === 'overdue')
+                            <span class="badge rejected" style="font-size:12px">⚠️ {{ max(1, (int)$ov->days_overdue) }} Days Overdue</span>
+                        @else
+                            <span class="badge pending" style="font-size:12px">⏰ Due Today</span>
+                        @endif
+                    </td>
                     <td><b>&#8377;{{number_format($ov->penalty_due, 2)}}</b></td>
                     <td><b style="color:var(--red);font-size:14px">&#8377;{{number_format($ov->total_outstanding, 2)}}</b></td>
                     <td>
                         <div style="display:flex;gap:6px;flex-wrap:wrap">
+                            @if($can('loan.repayment'))
+                            <button type="button" class="button success" style="padding:4px 8px;font-size:11px;" onclick="window.location.hash='#loan-emi-pay'; setTimeout(function(){ const sel=document.getElementById('emi-loan-select'); if(sel){ sel.value='{{ $ov->loan_id }}'; sel.dispatchEvent(new Event('change')); } const amt=document.getElementById('emi-collect-amount'); if(amt){ amt.value='{{ number_format((float)$ov->total_outstanding, 2, '.', '') }}'; } }, 80);">
+                                💳 Pay EMI
+                            </button>
+                            @endif
                             <a class="button" style="padding:4px 8px;font-size:11px;background:#25D366;color:white;text-decoration:none" href="https://wa.me/91{{$cleanPhone}}?text={{$waText}}" target="_blank">
                                 🟢 WhatsApp
                             </a>
@@ -3837,7 +3931,7 @@
                     </td>
                 </tr>
                 @empty
-                <tr><td colspan="8" style="text-align:center;padding:20px;color:#047857">✓ No overdue loan installments at this time. All loans are current!</td></tr>
+                <tr><td colspan="8" style="text-align:center;padding:20px;color:#047857">✓ No due or overdue loan installments at this time. All loans are current!</td></tr>
                 @endforelse
                 </tbody>
             </table>
