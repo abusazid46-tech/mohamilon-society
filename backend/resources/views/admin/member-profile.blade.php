@@ -508,7 +508,7 @@
                 <div style="overflow-x:auto">
                     <table>
                         <thead>
-                            <tr><th>Application No</th><th>Loan Type</th><th>Sanctioned Amount</th><th>Interest Rate</th><th>Tenure</th><th>Outstanding</th><th>Repayment Starts</th><th>Next Due</th><th>Status</th></tr>
+                            <tr><th>Application No</th><th>Loan Type</th><th>Sanctioned Amount</th><th>Interest Rate</th><th>Tenure</th><th>Outstanding</th><th>Repayment Starts</th><th>Next Due</th><th>Status</th><th>Actions</th></tr>
                         </thead>
                         <tbody>
                             @foreach($loans as $loan)
@@ -516,12 +516,31 @@
                                 <td><b>{{ $loan->application_no }}</b></td>
                                 <td>{{ ucwords($loan->loan_type) }}</td>
                                 <td>₹{{ number_format($loan->sanctioned_amount ?: $loan->amount, 2) }}</td>
-                                <td>{{ number_format(\App\Services\LoanSchedule::effectiveMonthlyRate($loan), 2) }}% p.m.</td>
+                                <td><b>{{ number_format(\App\Services\LoanSchedule::effectiveMonthlyRate($loan), 2) }}% p.m.</b><br><small class="text-muted">{{ ucfirst($loan->interest_method ?? 'simple') }}</small></td>
                                 <td>{{ $loan->tenure_months }} Mos</td>
                                 <td class="amount-neg">₹{{ number_format($loan->outstanding_principal ?: 0, 2) }}</td>
                                 <td>{{ $loan->repayment_started_on ? \Carbon\Carbon::parse($loan->repayment_started_on)->format('d M Y') : '—' }}</td>
                                 <td>{{ $loan->next_due_on ? \Carbon\Carbon::parse($loan->next_due_on)->format('d M Y') : '—' }}</td>
                                 <td><span class="badge {{ $loan->status }}">{{ $loan->status }}</span></td>
+                                <td>
+                                    <div style="display:flex;flex-direction:column;gap:4px;">
+                                        <a href="/admin/loans/{{ $loan->id }}/print" target="_blank" class="button secondary" style="font-size:11px;padding:3px 7px;text-decoration:none;text-align:center;">📄 Loan Doc</a>
+                                        @if((in_array('loan.approve', $permissions ?? [], true) || auth()->user()?->role === 'super_admin') && !in_array($loan->status, ['closed', 'rejected'], true))
+                                        <details>
+                                            <summary style="cursor:pointer;font-size:11px;font-weight:700;color:#0284c7;">✏️ Edit Rate (% p.m.)</summary>
+                                            <form method="post" action="/admin/loans/{{ $loan->id }}/interest" style="display:grid;gap:4px;margin-top:4px;padding:6px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:6px;" onsubmit="return confirm('Update {{ $loan->application_no }} rate and recalculate unpaid EMIs?');">@csrf
+                                                <input name="monthly_interest_rate" type="number" step="0.01" min="0" max="25" value="{{ number_format(\App\Services\LoanSchedule::effectiveMonthlyRate($loan), 2, '.', '') }}" style="width:75px;padding:3px 6px;font-size:11px;border:1px solid #0284c7;border-radius:4px;font-weight:700;" required>
+                                                <select name="interest_method" style="font-size:11px;padding:3px;border:1px solid #cbd5e1;border-radius:4px;">
+                                                    <option value="simple" @selected(($loan->interest_method ?? 'simple') === 'simple')>Simple</option>
+                                                    <option value="compound" @selected(($loan->interest_method ?? '') === 'compound')>Compound</option>
+                                                </select>
+                                                <input name="reason" type="text" placeholder="Revision reason" style="font-size:11px;padding:3px 6px;border:1px solid #cbd5e1;border-radius:4px;">
+                                                <button class="button" style="padding:3px 7px;font-size:11px;background:#0284c7;color:white;border:none;cursor:pointer;">Save Rate</button>
+                                            </form>
+                                        </details>
+                                        @endif
+                                    </div>
+                                </td>
                             </tr>
                             @endforeach
                         </tbody>

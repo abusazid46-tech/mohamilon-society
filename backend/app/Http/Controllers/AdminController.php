@@ -1025,6 +1025,52 @@ class AdminController extends Controller
         return back()->with('ok', 'Loan decision saved');
     }
 
+    public function updateLoanInterest(Request $request, int $id)
+    {
+        $this->permit($request, 'loan.approve');
+        $data = $request->validate([
+            'monthly_interest_rate' => 'required|numeric|min:0|max:25',
+            'interest_method' => 'nullable|in:simple,compound',
+            'reason' => 'nullable|string|max:500',
+        ]);
+
+        $loan = DB::table('loan_applications')->where('id', $id)->firstOrFail();
+        abort_if(in_array($loan->status, ['closed', 'rejected'], true), 422, 'Closed or rejected loans cannot have their interest rate edited.');
+
+        $before = [
+            'monthly_interest_rate' => $loan->monthly_interest_rate,
+            'annual_interest_rate' => $loan->annual_interest_rate,
+            'interest_rate_unit' => $loan->interest_rate_unit ?? 'annual',
+            'interest_method' => $loan->interest_method ?? 'simple',
+        ];
+
+        $result = LoanSchedule::updateRateAndRecalculateRemaining(
+            $id,
+            (float) $data['monthly_interest_rate'],
+            $data['interest_method'] ?? null
+        );
+
+        $this->audit($request, 'loan.interest_updated', 'loan_application', $id, $before, $result + ['reason' => $data['reason'] ?? null]);
+
+        if ($loan->member_id) {
+            $emiNote = $result['emi_estimate'] ? ' Revised EMI: ₹' . number_format((float) $result['emi_estimate'], 2) . '.' : '';
+            MemberNotifier::send(
+                MemberNotifier::memberUserId($loan->member_id),
+                'loan_interest_updated',
+                'Loan interest rate updated',
+                'Loan ' . $loan->application_no . ' interest rate has been updated to ' . number_format((float) $data['monthly_interest_rate'], 2) . '% p.m.' . $emiNote,
+                'loan-rate-' . $id . '-' . now()->timestamp,
+                '/loan'
+            );
+        }
+
+        $msg = "Loan {$loan->application_no} rate updated to " . number_format((float) $data['monthly_interest_rate'], 2) . "% p.m. (" . ucfirst($result['interest_method']) . ").";
+        if ($result['recalculated_installments'] > 0) {
+            $msg .= " Recalculated {$result['recalculated_installments']} remaining unpaid EMI(s) cleanly (paid EMIs preserved).";
+        }
+        return back()->with('ok', $msg);
+    }
+
     public function repaymentDecision(Request $request, int $id)
     {
         $this->permit($request,'loan.repayment');

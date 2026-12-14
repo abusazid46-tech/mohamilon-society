@@ -7,7 +7,7 @@ Route::post('/admin/login',[AdminController::class,'login'])->middleware('thrott
 Route::middleware('auth')->prefix('admin')->group(function(){
  Route::get('/',[AdminController::class,'dashboard']); Route::post('/logout',[AdminController::class,'logout']); Route::post('/password',[AdminController::class,'changePassword']);
  Route::post('/staff',[AdminController::class,'createStaff']); Route::post('/staff/{id}',[AdminController::class,'updateStaff']);
- Route::post('/members/{id}/decision',[AdminController::class,'memberDecision']); Route::post('/loans/{id}/decision',[AdminController::class,'loanDecision']); Route::post('/accounts/{id}/decision',[AdminController::class,'accountDecision']);
+ Route::post('/members/{id}/decision',[AdminController::class,'memberDecision']); Route::post('/loans/{id}/decision',[AdminController::class,'loanDecision']); Route::post('/loans/{id}/interest',[AdminController::class,'updateLoanInterest']); Route::post('/accounts/{id}/decision',[AdminController::class,'accountDecision']);
  Route::post('/accounts',[AdminController::class,'createAccount']); Route::post('/accounts/{id}/interest',[AdminController::class,'updateInterest']);
  Route::post('/members/{id}/interest',[AdminController::class,'updateMemberInterest']);
  Route::post('/payments/{id}/decision',[AdminController::class,'paymentDecision']); Route::post('/transactions',[AdminController::class,'postTransaction']);

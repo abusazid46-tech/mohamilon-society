@@ -128,4 +128,105 @@ final class LoanSchedule
             'unallocated' => round($remainingPayment, 2),
         ];
     }
+
+    /**
+     * Updates an existing loan's per-month rate (% p.m.) & method and recalculates only remaining unpaid EMIs.
+     * Already-paid EMIs, existing due dates, and accrued penalties are preserved.
+     */
+    public static function updateRateAndRecalculateRemaining(
+        int $loanId,
+        float $monthlyRate,
+        ?string $interestMethod = null
+    ): array {
+        return DB::transaction(function () use ($loanId, $monthlyRate, $interestMethod) {
+            $loan = DB::table('loan_applications')->where('id', $loanId)->lockForUpdate()->firstOrFail();
+            if (in_array($loan->status, ['closed', 'rejected'], true)) {
+                throw new \InvalidArgumentException('Closed or rejected loans cannot have their interest rate modified.');
+            }
+
+            $method = in_array($interestMethod, ['simple', 'compound'], true)
+                ? $interestMethod
+                : ($loan->interest_method ?? 'simple');
+            $annualRate = round($monthlyRate * 12, 3);
+
+            DB::table('loan_applications')->where('id', $loanId)->update([
+                'monthly_interest_rate' => round($monthlyRate, 3),
+                'interest_rate_unit' => 'monthly',
+                'annual_interest_rate' => $annualRate,
+                'interest_method' => $method,
+                'updated_at' => now(),
+            ]);
+
+            $recalculatedCount = 0;
+            $emiEstimate = null;
+
+            $openInstallments = DB::table('loan_installments')
+                ->where('loan_id', $loanId)
+                ->where('status', '!=', 'paid')
+                ->orderBy('installment_no')
+                ->lockForUpdate()
+                ->get();
+
+            if ($openInstallments->isNotEmpty()) {
+                $principalBase = max(0.0, (float) ($loan->outstanding_principal ?? $loan->sanctioned_amount ?? $loan->amount));
+                $periods = $openInstallments->count();
+                $frequency = $loan->emi_frequency ?: 'monthly';
+                $periodRate = match ($frequency) {
+                    'daily' => ($monthlyRate / 100) / 30,
+                    'weekly' => ($monthlyRate / 100) / 4.345,
+                    default => $monthlyRate / 100,
+                };
+
+                $payment = $periodRate > 0
+                    ? $principalBase * $periodRate * pow(1 + $periodRate, $periods) / (pow(1 + $periodRate, $periods) - 1)
+                    : ($periods > 0 ? $principalBase / $periods : 0.0);
+                $emiEstimate = round($payment, 2);
+
+                $remaining = $principalBase;
+                $idx = 0;
+                foreach ($openInstallments as $inst) {
+                    $idx++;
+                    $interest = round($remaining * $periodRate, 2);
+                    $principalDue = $idx === $periods
+                        ? round($remaining, 2)
+                        : round(min($remaining, max(0.0, $payment - $interest)), 2);
+                    $remaining = max(0.0, round($remaining - $principalDue, 2));
+
+                    $newTotal = round($principalDue + $interest + (float) $inst->penalty_due, 2);
+                    $paidSoFar = (float) $inst->paid_amount;
+                    $isPaid = $paidSoFar > 0 && ($paidSoFar + 0.005 >= $newTotal);
+
+                    DB::table('loan_installments')->where('id', $inst->id)->update([
+                        'principal_due' => $principalDue,
+                        'interest_due' => $interest,
+                        'status' => $isPaid ? 'paid' : $inst->status,
+                        'paid_at' => $isPaid ? ($inst->paid_at ?: now()) : null,
+                        'updated_at' => now(),
+                    ]);
+                    $recalculatedCount++;
+                }
+
+                $nextOpen = DB::table('loan_installments')
+                    ->where('loan_id', $loanId)
+                    ->where('status', '!=', 'paid')
+                    ->orderBy('installment_no')
+                    ->first();
+
+                DB::table('loan_applications')->where('id', $loanId)->update([
+                    'next_due_on' => $nextOpen?->due_on,
+                    'status' => $nextOpen ? $loan->status : 'closed',
+                    'updated_at' => now(),
+                ]);
+            }
+
+            return [
+                'loan_id' => $loanId,
+                'monthly_interest_rate' => round($monthlyRate, 3),
+                'annual_interest_rate' => $annualRate,
+                'interest_method' => $method,
+                'recalculated_installments' => $recalculatedCount,
+                'emi_estimate' => $emiEstimate,
+            ];
+        });
+    }
 }

@@ -3758,6 +3758,23 @@
                         @else
                             <span class="muted" style="font-size:12px">{{ucfirst($l->status)}}</span>
                         @endif
+
+                        @if($can('loan.approve') && !in_array($l->status, ['closed', 'rejected'], true))
+                        <details style="margin-top:6px;">
+                            <summary style="cursor:pointer;font-size:11px;font-weight:700;color:#0284c7;user-select:none;">✏️ Edit Rate (% p.m.)</summary>
+                            <form method="post" action="/admin/loans/{{$l->id}}/interest" style="display:grid;gap:5px;margin-top:5px;padding:7px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:6px;" onsubmit="return confirm('Update Loan {{$l->application_no}} rate and recalculate remaining unpaid EMIs?');">@csrf
+                                <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
+                                    <input name="monthly_interest_rate" type="number" step="0.01" min="0" max="25" value="{{ number_format(\App\Services\LoanSchedule::effectiveMonthlyRate($l), 2, '.', '') }}" style="width:70px;font-size:11px;padding:4px;border:1px solid #0284c7;border-radius:4px;font-weight:700;" title="New Rate (% p.m.)" required>
+                                    <select name="interest_method" style="font-size:11px;padding:4px;border:1px solid #cbd5e1;border-radius:4px;">
+                                        <option value="simple" @selected(($l->interest_method ?? 'simple') === 'simple')>Simple</option>
+                                        <option value="compound" @selected(($l->interest_method ?? '') === 'compound')>Compound</option>
+                                    </select>
+                                </div>
+                                <input name="reason" type="text" placeholder="Revision reason (optional)" style="font-size:11px;padding:4px;border:1px solid #cbd5e1;border-radius:4px;width:100%;">
+                                <button class="button" style="padding:4px 8px;font-size:11px;background:#0284c7;color:white;border:none;">Save Rate &amp; Recalc EMIs</button>
+                            </form>
+                        </details>
+                        @endif
                     </td>
                 </tr>
                 @empty
