@@ -75,6 +75,52 @@ final class DepositCalculator
     }
 
     /**
+     * Calculates projected RD total principal, profit, and maturity amount without persisting rows.
+     */
+    public static function calculateRdSummary(
+        float $installmentAmount,
+        int $installmentsCount,
+        float $annualRate,
+        string $frequency = 'monthly',
+        string $interestMethod = 'simple'
+    ): array {
+        $n = max(1, $installmentsCount);
+        $isDaily = in_array(strtolower($frequency), ['daily', 'day'], true);
+        $method = strtolower($interestMethod) === 'compound' ? 'compound' : 'simple';
+        $totalPrincipal = round($installmentAmount * $n, 2);
+
+        if ($method === 'compound') {
+            $maturityVal = 0.0;
+            $qRate = $annualRate / 400;
+            for ($i = 1; $i <= $n; $i++) {
+                $quartersRemaining = $isDaily
+                    ? (4 * (($n - $i + 1) / 365))
+                    : (($n - $i + 1) / 3);
+                $maturityVal += $installmentAmount * pow(1 + $qRate, $quartersRemaining);
+            }
+            $maturityAmount = round($maturityVal, 2);
+            $profit = round($maturityAmount - $totalPrincipal, 2);
+        } elseif ($isDaily) {
+            // Day-wise simple interest formula: P * [n(n + 1) / (2 * 365)] * (r / 100)
+            $profit = round($installmentAmount * (($n * ($n + 1)) / 730) * ($annualRate / 100), 2);
+            $maturityAmount = round($totalPrincipal + $profit, 2);
+        } else {
+            // Monthly simple interest formula: P * [n(n + 1) / (2 * 12)] * (r / 100)
+            $profit = round($installmentAmount * (($n * ($n + 1)) / 24) * ($annualRate / 100), 2);
+            $maturityAmount = round($totalPrincipal + $profit, 2);
+        }
+
+        return [
+            'total_principal' => $totalPrincipal,
+            'profit' => $profit,
+            'maturity_amount' => $maturityAmount,
+            'installments_count' => $n,
+            'frequency' => $isDaily ? 'daily' : 'monthly',
+            'interest_method' => $method,
+        ];
+    }
+
+    /**
      * Generates and persists an RD installment schedule (Section 5).
      * Supports both 'monthly' and 'daily' recurring deposit frequencies.
      */
@@ -93,26 +139,16 @@ final class DepositCalculator
 
         $isDaily = in_array(strtolower($frequency), ['daily', 'day'], true);
         $method = strtolower($interestMethod) === 'compound' ? 'compound' : 'simple';
+        $n = $isDaily
+            ? ($tenureDays ?: ($tenure <= 12 ? ($tenure === 12 ? 365 : $tenure * 30) : $tenure))
+            : $tenure;
+
+        $summary = self::calculateRdSummary($installmentAmount, $n, $annualRate, $frequency, $method);
+        $totalPrincipal = $summary['total_principal'];
+        $profit = $summary['profit'];
+        $maturityAmount = $summary['maturity_amount'];
 
         if ($isDaily) {
-            // Daily Recurring Deposit:
-            // $n is total days (e.g. 100 days, 365 days)
-            $n = $tenureDays ?: ($tenure <= 12 ? ($tenure === 12 ? 365 : $tenure * 30) : $tenure);
-            $totalPrincipal = round($installmentAmount * $n, 2);
-            if ($method === 'compound') {
-                $maturityVal = 0.0;
-                $qRate = $annualRate / 400;
-                for ($i = 1; $i <= $n; $i++) {
-                    $quartersRemaining = 4 * (($n - $i + 1) / 365);
-                    $maturityVal += $installmentAmount * pow(1 + $qRate, $quartersRemaining);
-                }
-                $maturityAmount = round($maturityVal, 2);
-                $profit = round($maturityAmount - $totalPrincipal, 2);
-            } else {
-                // Day-wise simple interest formula: P * [n(n + 1) / (2 * 365)] * (r / 100)
-                $profit = round($installmentAmount * (($n * ($n + 1)) / 730) * ($annualRate / 100), 2);
-                $maturityAmount = round($totalPrincipal + $profit, 2);
-            }
             $maturityDate = $start->copy()->addDays($n);
 
             $installments = [];
@@ -135,22 +171,6 @@ final class DepositCalculator
                 DB::table('rd_installments')->insert($chunk);
             }
         } else {
-            // Monthly Recurring Deposit:
-            $n = $tenure;
-            $totalPrincipal = round($installmentAmount * $n, 2);
-            if ($method === 'compound') {
-                $maturityVal = 0.0;
-                $qRate = $annualRate / 400;
-                for ($i = 1; $i <= $n; $i++) {
-                    $quartersRemaining = ($n - $i + 1) / 3;
-                    $maturityVal += $installmentAmount * pow(1 + $qRate, $quartersRemaining);
-                }
-                $maturityAmount = round($maturityVal, 2);
-                $profit = round($maturityAmount - $totalPrincipal, 2);
-            } else {
-                $profit = round($installmentAmount * (($n * ($n + 1)) / 24) * ($annualRate / 100), 2);
-                $maturityAmount = round($totalPrincipal + $profit, 2);
-            }
             $maturityDate = $start->copy()->addMonthsNoOverflow($n);
 
             $installments = [];

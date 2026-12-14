@@ -307,7 +307,7 @@ class AdminController extends Controller
             'schemes' => DB::table('schemes')->where('active', true)->orderBy('name')->get(),
             'accounts' => DB::table('accounts')->join('members','members.id','=','accounts.member_id')
                 ->join('users','users.id','=','members.user_id')->join('schemes','schemes.id','=','accounts.scheme_id')
-                ->select('accounts.*','users.name','members.member_no','members.interest_method as member_interest_method','schemes.name as scheme_name','schemes.type as scheme_type','schemes.annual_rate',
+                ->select('accounts.*','users.name','members.member_no','members.interest_method as member_interest_method','schemes.name as scheme_name','schemes.type as scheme_type','schemes.annual_rate','schemes.deposit_frequency',
                     DB::raw('COALESCE(accounts.custom_interest_rate, members.default_interest_rate, schemes.annual_rate) as effective_interest_rate'),
                     DB::raw("COALESCE(accounts.interest_method, members.interest_method, 'simple') as effective_interest_method"))
                 ->latest('accounts.id')->limit(100)->get(),
@@ -805,6 +805,150 @@ class AdminController extends Controller
         DB::table('accounts')->where('id', $id)->update($updates);
         $this->audit($request, 'account.interest_updated', 'account', $id, $old, $updates);
         return back()->with('ok', 'Account interest rate (' . $rate . '%) and method (' . ucfirst($method) . ') updated');
+    }
+
+    /**
+     * Full editable update for FD, RD, and deposit accounts (scheme, certificate, amounts, rates, dates, maturity, status, shares).
+     */
+    public function updateAccount(Request $request, int $id)
+    {
+        $this->staff($request);
+        $user = $request->user();
+        abort_unless(
+            StaffPermissions::allows($user, 'interest.manage')
+            || StaffPermissions::allows($user, 'account.create')
+            || StaffPermissions::allows($user, 'account.approve')
+            || in_array($user->role, ['super_admin', 'president', 'manager'], true),
+            403,
+            'This action is not assigned to your staff account.'
+        );
+
+        $old = DB::table('accounts')->join('schemes', 'schemes.id', '=', 'accounts.scheme_id')
+            ->where('accounts.id', $id)
+            ->select('accounts.*', 'schemes.type as scheme_type', 'schemes.annual_rate as scheme_rate', 'schemes.term_months as scheme_term_months', 'schemes.deposit_frequency as scheme_frequency')
+            ->firstOrFail();
+
+        $data = $request->validate([
+            'account_no' => 'required|string|max:40|unique:accounts,account_no,' . $id,
+            'scheme_id' => 'required|exists:schemes,id',
+            'certificate_no' => 'nullable|string|max:60',
+            'principal' => 'required|numeric|min:0',
+            'monthly_commitment' => 'nullable|numeric|min:0',
+            'custom_interest_rate' => 'nullable|numeric|min:0|max:30',
+            'interest_method' => 'required|in:simple,compound',
+            'share_count' => 'nullable|integer|min:0|max:500',
+            'opened_on' => 'nullable|date',
+            'matures_on' => 'nullable|date|after_or_equal:opened_on',
+            'last_interest_posted_on' => 'nullable|date',
+            'maturity_amount' => 'nullable|numeric|min:0',
+            'recalculate_maturity' => 'nullable|boolean',
+            'sync_unpaid_installments' => 'nullable|boolean',
+            'status' => 'required|in:pending,active,matured,closed,rejected',
+            'decision_note' => 'nullable|string|max:1000',
+        ]);
+
+        $targetScheme = DB::table('schemes')->where('id', (int) $data['scheme_id'])->firstOrFail();
+        $schemeType = strtolower((string) $targetScheme->type);
+        $isFd = $schemeType === 'fd';
+        $isRd = $schemeType === 'rd';
+
+        $principal = round((float) $data['principal'], 2);
+        $monthlyCommitment = $isRd
+            ? round((float) ($data['monthly_commitment'] ?? $old->monthly_commitment ?? 0), 2)
+            : round((float) ($data['monthly_commitment'] ?? 0), 2);
+
+        $customRate = array_key_exists('custom_interest_rate', $data) && $data['custom_interest_rate'] !== null && $data['custom_interest_rate'] !== ''
+            ? round((float) $data['custom_interest_rate'], 3)
+            : null;
+        $effectiveRate = $customRate ?? (float) $targetScheme->annual_rate;
+        $method = $data['interest_method'];
+        // Clause 5: Fixed Deposit accounts must never allot shares
+        $shareCount = $isFd ? 0 : (int) ($data['share_count'] ?? $old->share_count ?? 0);
+
+        $openedOn = !empty($data['opened_on']) ? Carbon::parse($data['opened_on'])->toDateString() : $old->opened_on;
+        $maturesOn = !empty($data['matures_on']) ? Carbon::parse($data['matures_on'])->toDateString() : $old->matures_on;
+        $lastInterestPostedOn = !empty($data['last_interest_posted_on'])
+            ? Carbon::parse($data['last_interest_posted_on'])->toDateString()
+            : null;
+
+        $maturityAmount = array_key_exists('maturity_amount', $data) && $data['maturity_amount'] !== null && $data['maturity_amount'] !== ''
+            ? round((float) $data['maturity_amount'], 2)
+            : $old->maturity_amount;
+
+        $shouldRecalc = $request->boolean('recalculate_maturity');
+        if ($shouldRecalc && $openedOn && $maturesOn) {
+            $start = Carbon::parse($openedOn);
+            $end = Carbon::parse($maturesOn);
+            if ($isFd && $principal > 0) {
+                $months = max(1, (int) round($start->diffInDays($end) / 30.4375));
+                $calc = DepositCalculator::calculateFd($principal, $effectiveRate, $months, $openedOn, $method);
+                $maturityAmount = $calc['maturity_amount'];
+            } elseif ($isRd && $monthlyCommitment > 0) {
+                $isDaily = ($targetScheme->deposit_frequency ?? '') === 'daily';
+                $installmentCount = $isDaily
+                    ? max(1, $start->diffInDays($end))
+                    : max(1, (int) round($start->diffInDays($end) / 30.4375));
+                $summary = DepositCalculator::calculateRdSummary(
+                    $monthlyCommitment,
+                    $installmentCount,
+                    $effectiveRate,
+                    $targetScheme->deposit_frequency ?? 'monthly',
+                    $method
+                );
+                $maturityAmount = $summary['maturity_amount'];
+                // Keep principal consistent with commitment * installments if admin left principal at old value or wants full RD sync
+                if ((float) $old->principal === (float) $principal && (float) $old->monthly_commitment !== $monthlyCommitment) {
+                    $principal = $summary['total_principal'];
+                }
+            }
+        }
+
+        $updates = [
+            'account_no' => trim($data['account_no']),
+            'scheme_id' => (int) $data['scheme_id'],
+            'certificate_no' => $isFd ? (trim((string) ($data['certificate_no'] ?? '')) ?: null) : null,
+            'principal' => $principal,
+            'monthly_commitment' => $monthlyCommitment,
+            'custom_interest_rate' => $customRate,
+            'interest_method' => $method,
+            'share_count' => $shareCount,
+            'opened_on' => $openedOn,
+            'matures_on' => $maturesOn,
+            'last_interest_posted_on' => $lastInterestPostedOn,
+            'maturity_amount' => $maturityAmount,
+            'status' => $data['status'],
+            'decision_note' => $data['decision_note'] ?? null,
+            'updated_at' => now(),
+        ];
+
+        $syncedInstallments = 0;
+        DB::transaction(function () use ($id, $updates, $isRd, $monthlyCommitment, $old, $request, &$syncedInstallments) {
+            DB::table('accounts')->where('id', $id)->update($updates);
+
+            // Non-destructive: ONLY update existing unpaid rd_installments rows if this RD already has rows
+            if ($isRd && $request->boolean('sync_unpaid_installments') && $monthlyCommitment > 0 && (float) $old->monthly_commitment !== $monthlyCommitment) {
+                $hasRows = DB::table('rd_installments')->where('account_id', $id)->exists();
+                if ($hasRows) {
+                    $syncedInstallments = DB::table('rd_installments')
+                        ->where('account_id', $id)
+                        ->where('status', '!=', 'paid')
+                        ->update([
+                            'amount_due' => $monthlyCommitment,
+                            'updated_at' => now(),
+                        ]);
+                }
+            }
+        });
+
+        $this->audit($request, 'account.updated', 'account', $id, $old, array_merge($updates, [
+            'synced_unpaid_installments' => $syncedInstallments,
+        ]));
+
+        $msg = 'Account ' . $updates['account_no'] . ' updated (' . number_format($effectiveRate, 3) . '% p.a., ' . ucfirst($method) . ').';
+        if ($syncedInstallments > 0) {
+            $msg .= ' Updated ' . $syncedInstallments . ' unpaid RD installment(s).';
+        }
+        return back()->with('ok', $msg);
     }
 
     public function updateMemberInterest(Request $request, int $id)
@@ -3328,6 +3472,7 @@ class AdminController extends Controller
             'transactions' => $transactions,
             'kpi' => $kpi,
             'permissions' => $permissions,
+            'schemes' => DB::table('schemes')->where('active', true)->orderBy('name')->get(),
         ]);
     }
 

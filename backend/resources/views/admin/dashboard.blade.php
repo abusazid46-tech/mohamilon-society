@@ -2367,6 +2367,34 @@
                     <a href="/admin/accounts/{{$fd->id}}/fd-certificate/download" class="button" style="padding: 3px 8px; font-size: 11px; background: #f1f5f9; color: #334155; display: inline-flex; align-items: center;" title="Download Certificate HTML">
                         <i class="bi bi-download"></i>
                     </a>
+                    @if($can('interest.manage') || $can('account.create') || $can('account.approve'))
+                    <button type="button" class="button" onclick="openEditAccountModal(this)" data-account="{{ json_encode([
+                        'id' => $fd->id,
+                        'account_no' => $fd->account_no,
+                        'member_name' => $fd->name,
+                        'member_no' => $fd->member_no,
+                        'scheme_id' => $fd->scheme_id,
+                        'scheme_name' => $fd->scheme_name,
+                        'scheme_type' => 'fd',
+                        'scheme_rate' => (float) $fd->annual_rate,
+                        'deposit_frequency' => 'monthly',
+                        'certificate_no' => $fd->certificate_no,
+                        'principal' => (float) $fd->principal,
+                        'monthly_commitment' => (float) $fd->monthly_commitment,
+                        'balance' => (float) $fd->balance,
+                        'custom_interest_rate' => $fd->custom_interest_rate,
+                        'interest_method' => $fd->interest_method ?? 'simple',
+                        'share_count' => (int) ($fd->share_count ?? 0),
+                        'opened_on' => $fd->opened_on,
+                        'matures_on' => $fd->matures_on,
+                        'last_interest_posted_on' => $fd->last_interest_posted_on,
+                        'maturity_amount' => $fd->maturity_amount,
+                        'status' => $fd->status,
+                        'decision_note' => $fd->decision_note,
+                    ]) }}" style="padding: 3px 8px; font-size: 11px; background: #f59e0b; color: white; border: none; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; gap: 3px;" title="Edit All FD Fields (Rate, Method, Principal, Dates, Certificate, Maturity)">
+                        <i class="bi bi-pencil-square"></i> Edit
+                    </button>
+                    @endif
                     @if($can('account.reject') || in_array(auth()->user()->role ?? '', ['super_admin','president','manager'], true))
                     <form method="post" action="/admin/fd/{{$fd->id}}/delete" style="display:inline; margin: 0;" onsubmit="return confirm('Permanently delete Fixed Deposit {{$fd->account_no}} (Cert: {{$fd->certificate_no ?: 'N/A'}}) and reverse all transactions?');">
                         @csrf
@@ -2397,7 +2425,7 @@
                 @endif
             </td>
             <td>{{$rd->name}}<br><small class="muted">{{$rd->member_no}}</small></td>
-            <td>&#8377;{{number_format($rd->monthly_commitment,2)}}/{{ ($rd->deposit_frequency ?? '') === 'daily' ? 'day' : 'mo' }}</td>
+            <td>&#8377;{{number_format($rd->monthly_commitment,2)}}/{{ ($rd->deposit_frequency ?? '') === 'daily' ? 'day' : 'mo' }}<br><small class="muted">{{ number_format((float)($rd->custom_interest_rate ?: $rd->annual_rate), 2) }}% · {{ ucfirst($rd->interest_method ?? 'simple') }}</small></td>
             <td><b style="color:#059669;">&#8377;{{number_format($rd->balance,2)}}</b></td>
             <td>
                 @if(($rd->total_due ?? 0) > 0)
@@ -2417,6 +2445,34 @@
                     @if($can('deposit.create'))
                     <button type="button" class="button" onclick="openAdvancePayModal({{ $rd->id }}, '{{ $rd->account_no }}', '{{ addslashes($rd->name) }}', {{ $rd->monthly_commitment }}, '{{ $rd->deposit_frequency ?? 'daily' }}')" style="padding: 3px 8px; font-size: 11px; background: #059669; color: white; border: none; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; gap: 3px;" title="Pay Next 10 Days or Custom Days in Advance">
                         <i class="bi bi-cash-stack"></i> Pay Advance
+                    </button>
+                    @endif
+                    @if($can('interest.manage') || $can('account.create') || $can('account.approve'))
+                    <button type="button" class="button" onclick="openEditAccountModal(this)" data-account="{{ json_encode([
+                        'id' => $rd->id,
+                        'account_no' => $rd->account_no,
+                        'member_name' => $rd->name,
+                        'member_no' => $rd->member_no,
+                        'scheme_id' => $rd->scheme_id,
+                        'scheme_name' => $rd->scheme_name,
+                        'scheme_type' => 'rd',
+                        'scheme_rate' => (float) $rd->annual_rate,
+                        'deposit_frequency' => $rd->deposit_frequency ?? 'monthly',
+                        'certificate_no' => $rd->certificate_no,
+                        'principal' => (float) $rd->principal,
+                        'monthly_commitment' => (float) $rd->monthly_commitment,
+                        'balance' => (float) $rd->balance,
+                        'custom_interest_rate' => $rd->custom_interest_rate,
+                        'interest_method' => $rd->interest_method ?? 'simple',
+                        'share_count' => (int) ($rd->share_count ?? 0),
+                        'opened_on' => $rd->opened_on,
+                        'matures_on' => $rd->matures_on,
+                        'last_interest_posted_on' => $rd->last_interest_posted_on,
+                        'maturity_amount' => $rd->maturity_amount,
+                        'status' => $rd->status,
+                        'decision_note' => $rd->decision_note,
+                    ]) }}" style="padding: 3px 8px; font-size: 11px; background: #f59e0b; color: white; border: none; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; gap: 3px;" title="Edit All RD Fields (Rate, Method, Commitment, Principal, Dates, Maturity)">
+                        <i class="bi bi-pencil-square"></i> Edit
                     </button>
                     @endif
                     @if($can('account.reject') || in_array(auth()->user()->role ?? '', ['super_admin','president','manager'], true))
@@ -2515,10 +2571,40 @@
             </form>
             @else {{$a->effective_interest_rate}}% ({{ ucfirst($a->effective_interest_method ?? 'simple') }}) @endif
         </td><td><span class="badge {{$a->status}}">{{$a->status}}</span><br>{{str_replace('_',' ',$a->onboarding_status)}}</td><td>
+            <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
             @if($a->onboarding_status==='awaiting_review')
                 @if($can('account.approve'))<form method="post" action="/admin/accounts/{{$a->id}}/decision" style="display:inline">@csrf<input type="hidden" name="decision" value="approve"><button class="success">Approve & request payment</button></form>@endif
                 @if($can('account.reject'))<form method="post" action="/admin/accounts/{{$a->id}}/decision" style="display:inline">@csrf<input type="hidden" name="decision" value="reject"><button class="danger">Reject</button></form>@endif
-            @else Processed @endif
+            @else <span class="muted" style="font-size:11px;">Processed</span> @endif
+            @if($can('interest.manage') || $can('account.create') || $can('account.approve'))
+                <button type="button" class="button" onclick="openEditAccountModal(this)" data-account="{{ json_encode([
+                    'id' => $a->id,
+                    'account_no' => $a->account_no,
+                    'member_name' => $a->name,
+                    'member_no' => $a->member_no,
+                    'scheme_id' => $a->scheme_id,
+                    'scheme_name' => $a->scheme_name,
+                    'scheme_type' => $a->scheme_type,
+                    'scheme_rate' => (float) $a->annual_rate,
+                    'deposit_frequency' => $a->deposit_frequency ?? 'monthly',
+                    'certificate_no' => $a->certificate_no,
+                    'principal' => (float) $a->principal,
+                    'monthly_commitment' => (float) $a->monthly_commitment,
+                    'balance' => (float) $a->balance,
+                    'custom_interest_rate' => $a->custom_interest_rate,
+                    'interest_method' => $a->interest_method ?? 'simple',
+                    'share_count' => (int) ($a->share_count ?? 0),
+                    'opened_on' => $a->opened_on,
+                    'matures_on' => $a->matures_on,
+                    'last_interest_posted_on' => $a->last_interest_posted_on,
+                    'maturity_amount' => $a->maturity_amount,
+                    'status' => $a->status,
+                    'decision_note' => $a->decision_note,
+                ]) }}" style="padding: 3px 8px; font-size: 11px; background: #f59e0b; color: white; border: none; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; gap: 3px;" title="Edit All Account Fields">
+                    <i class="bi bi-pencil-square"></i> Edit All
+                </button>
+            @endif
+            </div>
         </td></tr>@endforeach</tbody></table>
     </section>
 
@@ -6424,4 +6510,5 @@
             updateCreateAccountMaturity();
         });
     </script>
+    @include('admin.partials.edit-account-modal', ['schemes' => $schemes])
 </body></html>

@@ -357,7 +357,7 @@
                                 <td><b>{{ $fd->certificate_no ?: 'FD-'.str_pad($fd->id, 6, '0', STR_PAD_LEFT) }}</b></td>
                                 <td>{{ $fd->account_no }}</td>
                                 <td><b>₹{{ number_format($fd->principal ?: $fd->balance, 2) }}</b></td>
-                                <td>{{ $fd->effective_rate }}%</td>
+                                <td>{{ $fd->effective_rate }}% <small class="badge" style="font-size:10px;background:#e0f2fe;color:#0369a1;">{{ ucfirst($fd->interest_method ?? 'simple') }}</small></td>
                                 <td>{{ $fd->term_months }} Months</td>
                                 <td class="amount-pos">₹{{ number_format($fd->maturity_amount ?: $fd->balance, 2) }}</td>
                                 <td>{{ $fd->matures_on ? \Carbon\Carbon::parse($fd->matures_on)->format('d M Y') : '—' }}</td>
@@ -367,6 +367,34 @@
                                         <a href="/admin/accounts/{{ $fd->id }}/fd-certificate" target="_blank" class="button" style="padding: 2px 7px; font-size: 11px; background: #0284c7; color: white; display: inline-flex; align-items: center; gap: 3px;" title="View Certificate">
                                             <i class="bi bi-printer"></i>
                                         </a>
+                                        @if(in_array('interest.manage', $permissions ?? [], true) || in_array('account.create', $permissions ?? [], true) || in_array('account.approve', $permissions ?? [], true) || in_array(auth()->user()->role ?? '', ['super_admin','president','manager'], true))
+                                        <button type="button" class="button" onclick="openEditAccountModal(this)" data-account="{{ json_encode([
+                                            'id' => $fd->id,
+                                            'account_no' => $fd->account_no,
+                                            'member_name' => $member->name,
+                                            'member_no' => $member->member_no,
+                                            'scheme_id' => $fd->scheme_id,
+                                            'scheme_name' => $fd->scheme_name,
+                                            'scheme_type' => 'fd',
+                                            'scheme_rate' => (float) $fd->scheme_annual_rate,
+                                            'deposit_frequency' => $fd->deposit_frequency ?? 'monthly',
+                                            'certificate_no' => $fd->certificate_no,
+                                            'principal' => (float) $fd->principal,
+                                            'monthly_commitment' => (float) $fd->monthly_commitment,
+                                            'balance' => (float) $fd->balance,
+                                            'custom_interest_rate' => $fd->custom_interest_rate,
+                                            'interest_method' => $fd->interest_method ?? 'simple',
+                                            'share_count' => (int) ($fd->share_count ?? 0),
+                                            'opened_on' => $fd->opened_on,
+                                            'matures_on' => $fd->matures_on,
+                                            'last_interest_posted_on' => $fd->last_interest_posted_on,
+                                            'maturity_amount' => $fd->maturity_amount,
+                                            'status' => $fd->status,
+                                            'decision_note' => $fd->decision_note,
+                                        ]) }}" style="padding: 2px 7px; font-size: 11px; background: #f59e0b; color: white; border: none; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; gap: 3px;" title="Edit All FD Fields">
+                                            ✏️ Edit
+                                        </button>
+                                        @endif
                                         <form method="post" action="/admin/fd/{{ $fd->id }}/delete" style="display:inline;margin:0;" onsubmit="return confirm('Permanently delete Fixed Deposit {{ $fd->account_no }}?');">
                                             @csrf
                                             <button class="button danger" style="padding: 2px 7px; font-size: 11px; background: #dc2626; color: white; border: none; border-radius: 4px; cursor: pointer;" title="Delete Fixed Deposit">
@@ -408,7 +436,7 @@
                                 <td><b>{{ $rd->certificate_no ?: $rd->account_no }}</b><br><small class="text-muted">{{ $rd->account_no }}</small></td>
                                 <td>{{ $rd->scheme_name }}</td>
                                 <td><b>₹{{ number_format((float)($rd->monthly_commitment > 0 ? $rd->monthly_commitment : $rd->principal), 2) }}</b>/{{ ($rd->deposit_frequency ?? 'monthly') === 'daily' ? 'day' : 'mo' }}</td>
-                                <td>{{ $rd->effective_rate }}%</td>
+                                <td>{{ $rd->effective_rate }}% <small class="badge" style="font-size:10px;background:#e0f2fe;color:#0369a1;">{{ ucfirst($rd->interest_method ?? 'simple') }}</small></td>
                                 <td>{{ $rdTenureDisplay }} Months</td>
                                 <td class="amount-pos">₹{{ number_format($rd->maturity_amount, 2) }}</td>
                                 <td>₹{{ number_format($rd->balance, 2) }}</td>
@@ -422,12 +450,42 @@
                                 </td>
                                 <td><span class="badge {{ $rd->status }}">{{ $rd->status }}</span></td>
                                 <td>
-                                    <form method="post" action="/admin/rd/{{ $rd->id }}/delete" style="display:inline;margin:0;" onsubmit="return confirm('Permanently delete Recurring Deposit {{ $rd->account_no }} and all installments?');">
-                                        @csrf
-                                        <button class="button danger" style="padding: 2px 7px; font-size: 11px; background: #dc2626; color: white; border: none; border-radius: 4px; cursor: pointer;" title="Delete Recurring Deposit">
-                                            <i class="bi bi-trash"></i>
+                                    <div style="display:flex;gap:4px;">
+                                        @if(in_array('interest.manage', $permissions ?? [], true) || in_array('account.create', $permissions ?? [], true) || in_array('account.approve', $permissions ?? [], true) || in_array(auth()->user()->role ?? '', ['super_admin','president','manager'], true))
+                                        <button type="button" class="button" onclick="openEditAccountModal(this)" data-account="{{ json_encode([
+                                            'id' => $rd->id,
+                                            'account_no' => $rd->account_no,
+                                            'member_name' => $member->name,
+                                            'member_no' => $member->member_no,
+                                            'scheme_id' => $rd->scheme_id,
+                                            'scheme_name' => $rd->scheme_name,
+                                            'scheme_type' => 'rd',
+                                            'scheme_rate' => (float) $rd->scheme_annual_rate,
+                                            'deposit_frequency' => $rd->deposit_frequency ?? 'monthly',
+                                            'certificate_no' => $rd->certificate_no,
+                                            'principal' => (float) $rd->principal,
+                                            'monthly_commitment' => (float) $rd->monthly_commitment,
+                                            'balance' => (float) $rd->balance,
+                                            'custom_interest_rate' => $rd->custom_interest_rate,
+                                            'interest_method' => $rd->interest_method ?? 'simple',
+                                            'share_count' => (int) ($rd->share_count ?? 0),
+                                            'opened_on' => $rd->opened_on,
+                                            'matures_on' => $rd->matures_on,
+                                            'last_interest_posted_on' => $rd->last_interest_posted_on,
+                                            'maturity_amount' => $rd->maturity_amount,
+                                            'status' => $rd->status,
+                                            'decision_note' => $rd->decision_note,
+                                        ]) }}" style="padding: 2px 7px; font-size: 11px; background: #f59e0b; color: white; border: none; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; gap: 3px;" title="Edit All RD Fields">
+                                            ✏️ Edit
                                         </button>
-                                    </form>
+                                        @endif
+                                        <form method="post" action="/admin/rd/{{ $rd->id }}/delete" style="display:inline;margin:0;" onsubmit="return confirm('Permanently delete Recurring Deposit {{ $rd->account_no }} and all installments?');">
+                                            @csrf
+                                            <button class="button danger" style="padding: 2px 7px; font-size: 11px; background: #dc2626; color: white; border: none; border-radius: 4px; cursor: pointer;" title="Delete Recurring Deposit">
+                                                <i class="bi bi-trash"></i>
+                                            </button>
+                                        </form>
+                                    </div>
                                 </td>
                             </tr>
                             @endforeach
@@ -1262,5 +1320,6 @@
             }
         });
     </script>
+    @include('admin.partials.edit-account-modal', ['schemes' => $schemes ?? collect()])
 </body>
 </html>
