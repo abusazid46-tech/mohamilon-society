@@ -398,12 +398,18 @@
                         </thead>
                         <tbody>
                             @foreach($rdAccounts as $rd)
+                            @php
+                                $rdTenureDisplay = $rd->term_months
+                                    ?: (($rd->opened_on && $rd->matures_on)
+                                        ? max(1, \Carbon\Carbon::parse($rd->opened_on)->diffInMonths(\Carbon\Carbon::parse($rd->matures_on)) + (\Carbon\Carbon::parse($rd->matures_on)->day >= \Carbon\Carbon::parse($rd->opened_on)->day ? 0 : 1))
+                                        : 12);
+                            @endphp
                             <tr>
                                 <td><b>{{ $rd->certificate_no ?: $rd->account_no }}</b><br><small class="text-muted">{{ $rd->account_no }}</small></td>
                                 <td>{{ $rd->scheme_name }}</td>
-                                <td><b>₹{{ number_format($rd->monthly_commitment, 2) }}</b>/mo</td>
+                                <td><b>₹{{ number_format((float)($rd->monthly_commitment > 0 ? $rd->monthly_commitment : $rd->principal), 2) }}</b>/{{ ($rd->deposit_frequency ?? 'monthly') === 'daily' ? 'day' : 'mo' }}</td>
                                 <td>{{ $rd->effective_rate }}%</td>
-                                <td>{{ $rd->term_months }} Months</td>
+                                <td>{{ $rdTenureDisplay }} Months</td>
                                 <td class="amount-pos">₹{{ number_format($rd->maturity_amount, 2) }}</td>
                                 <td>₹{{ number_format($rd->balance, 2) }}</td>
                                 <td>
@@ -451,17 +457,32 @@
                                     <td>{{ $inst->paid_at ? \Carbon\Carbon::parse($inst->paid_at)->format('d M Y') : '—' }}</td>
                                     <td>
                                         @if($inst->status === 'paid')
+                                            @if(!empty($inst->id))
                                             <form method="post" action="/admin/rd-installments/{{ $inst->id }}/delete" style="display:inline;margin:0;" onsubmit="return confirm('Reverse / delete payment for installment #{{ $inst->installment_no }}?');">
                                                 @csrf
                                                 <button class="button danger" style="padding: 1px 6px; font-size: 10px; background: #dc2626; color: white; border: none; border-radius: 3px; cursor: pointer;" title="Reverse / Delete Payment">
                                                     <i class="bi bi-trash"></i> Revert
                                                 </button>
                                             </form>
-                                        @else
+                                            @else
+                                            <span style="color:#059669;font-size:11px;font-weight:700;">Settled in Ledger</span>
+                                            @endif
+                                        @elseif(!empty($inst->id))
                                             <form method="post" action="/admin/rd-installments/{{ $inst->id }}/pay" style="display:inline;margin:0;" onsubmit="return confirm('Collect single installment #{{ $inst->installment_no }} (₹{{ number_format($inst->amount_due, 2) }})?');">
                                                 @csrf
                                                 <input type="hidden" name="payment_mode" value="cash">
                                                 <button class="button success" style="padding: 1px 6px; font-size: 10px; background: #059669; color: white; border: none; border-radius: 3px; cursor: pointer;" title="Collect Payment">
+                                                    Collect
+                                                </button>
+                                            </form>
+                                        @else
+                                            <form method="post" action="/admin/deposits" style="display:inline;margin:0;" onsubmit="return confirm('Collect RD installment #{{ $inst->installment_no }} (₹{{ number_format((float)($inst->remaining_due ?? $inst->amount_due), 2) }})?');">
+                                                @csrf
+                                                <input type="hidden" name="account_id" value="{{ $inst->account_id }}">
+                                                <input type="hidden" name="amount" value="{{ number_format((float)($inst->remaining_due ?? $inst->amount_due), 2, '.', '') }}">
+                                                <input type="hidden" name="payment_mode" value="cash">
+                                                <input type="hidden" name="note" value="RD Installment #{{ $inst->installment_no }} ({{ $inst->due_on }})">
+                                                <button class="button success" style="padding: 1px 6px; font-size: 10px; background: #059669; color: white; border: none; border-radius: 3px; cursor: pointer;" title="Collect Deposit">
                                                     Collect
                                                 </button>
                                             </form>

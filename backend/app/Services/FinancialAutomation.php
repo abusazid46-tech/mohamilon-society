@@ -13,7 +13,7 @@ final class FinancialAutomation
         return [
             'interest_postings' => self::postDueInterest(),
             'overdue_installments' => self::markOverdueInstallments(),
-            'rd_dues' => self::syncAllDues()['rd_dues'],
+            'rd_dues' => self::syncRdDues(),
             'closures_available' => self::activateClosureWithdrawals(),
             'emergency_alerts' => self::alertEmergencyLoans(),
         ];
@@ -112,7 +112,6 @@ final class FinancialAutomation
     public static function markOverdueInstallments(): int
     {
         $count = 0;
-        self::ensureRdInstallmentSchedules();
         self::syncRdDues();
 
         DB::table('loan_installments')->whereDate('due_on','<=',today())->where('status','scheduled')
@@ -137,161 +136,386 @@ final class FinancialAutomation
     }
 
     /**
-     * Ensures every active RD account has a generated rd_installments schedule and reconciles prior deposits.
+     * Computes RD dues and installment schedules strictly READ-ONLY without modifying database tables.
      */
-    public static function ensureRdInstallmentSchedules(): int
+    public static function readOnlyRdDues(?int $memberId = null, ?int $accountId = null): array
     {
-        $missingAccounts = DB::table('accounts')
+        $todayStr = today()->toDateString();
+        $today = today();
+
+        $accountsQuery = DB::table('accounts')
             ->join('schemes', 'schemes.id', '=', 'accounts.scheme_id')
             ->join('members', 'members.id', '=', 'accounts.member_id')
+            ->join('users', 'users.id', '=', 'members.user_id')
             ->where('schemes.type', 'rd')
             ->where('accounts.status', 'active')
-            ->whereNotExists(function ($q) {
-                $q->from('rd_installments')->whereColumn('rd_installments.account_id', 'accounts.id');
-            })
             ->select(
                 'accounts.*',
+                'schemes.name as scheme_name',
                 'schemes.deposit_frequency',
                 'schemes.term_months',
-                'schemes.annual_rate',
-                'members.interest_method as member_interest_method',
-                'members.default_interest_rate as member_default_rate'
-            )
-            ->get();
-
-        $generated = 0;
-        foreach ($missingAccounts as $rd) {
-            $instAmt = (float) ($rd->monthly_commitment > 0 ? $rd->monthly_commitment : $rd->principal);
-            if ($instAmt <= 0) {
-                continue;
-            }
-            $freq = strtolower((string) ($rd->deposit_frequency ?: 'monthly'));
-            $startDate = $rd->opened_on ?: Carbon::parse($rd->created_at)->toDateString();
-            $rate = (float) ($rd->custom_interest_rate ?? $rd->member_default_rate ?? $rd->annual_rate ?? 8.0);
-            $method = (string) ($rd->interest_method ?? $rd->member_interest_method ?? 'simple');
-
-            $tenure = (int) ($rd->term_months ?: 0);
-            $tenureDays = null;
-            if ($tenure <= 0 && $rd->opened_on && $rd->matures_on) {
-                $start = Carbon::parse($rd->opened_on);
-                $end = Carbon::parse($rd->matures_on);
-                if ($freq === 'daily') {
-                    $tenureDays = max(30, $start->diffInDays($end) + 1);
-                    $tenure = max(1, (int) round($tenureDays / 30));
-                } else {
-                    $tenure = max(1, $start->diffInMonths($end) + ($end->day >= $start->day ? 0 : 1));
-                    if ($tenure === 11 && $start->diffInDays($end) >= 330) {
-                        $tenure = 12;
-                    }
-                }
-            }
-            if ($tenure <= 0) {
-                $tenure = 12;
-            }
-
-            $origMaturesOn = $rd->matures_on;
-            DepositCalculator::generateRdSchedule(
-                (int) $rd->id,
-                $instAmt,
-                $tenure,
-                $rate,
-                $startDate,
-                $freq,
-                $tenureDays,
-                $method
+                'members.member_no',
+                'users.name as member_name',
+                'users.phone'
             );
-            if ($origMaturesOn) {
-                DB::table('accounts')->where('id', $rd->id)->update(['matures_on' => $origMaturesOn]);
-            }
 
-            // Reconcile existing posted principal deposits (subtracting all interest postings & withdrawals)
-            $credits = (float) DB::table('ledger_entries')
-                ->where('account_id', $rd->id)
-                ->where('status', 'posted')
-                ->where('direction', 'credit')
-                ->sum('amount');
-            $interestPosted = (float) DB::table('interest_postings')
-                ->where('account_id', $rd->id)
-                ->sum('interest_amount');
-            $debits = (float) DB::table('ledger_entries')
-                ->where('account_id', $rd->id)
-                ->where('status', 'posted')
-                ->where('direction', 'debit')
-                ->sum('amount');
-            $remainingPaid = max(0.0, round($credits - $interestPosted - $debits, 2));
-
-            if ($remainingPaid > 0) {
-                $installments = DB::table('rd_installments')
-                    ->where('account_id', $rd->id)
-                    ->orderBy('installment_no')
-                    ->get();
-                foreach ($installments as $inst) {
-                    if ($remainingPaid <= 0) {
-                        break;
-                    }
-                    $due = (float) $inst->amount_due;
-                    if ($remainingPaid + 0.009 >= $due) {
-                        DB::table('rd_installments')->where('id', $inst->id)->update([
-                            'paid_amount' => $due,
-                            'status' => 'paid',
-                            'paid_at' => $inst->due_on <= today()->toDateString() ? $inst->due_on . ' 12:00:00' : now(),
-                            'updated_at' => now(),
-                        ]);
-                        $remainingPaid = round($remainingPaid - $due, 2);
-                    } else {
-                        DB::table('rd_installments')->where('id', $inst->id)->update([
-                            'paid_amount' => round($remainingPaid, 2),
-                            'status' => 'partial',
-                            'updated_at' => now(),
-                        ]);
-                        $remainingPaid = 0.0;
-                    }
-                }
-            }
-
-            $generated++;
+        if ($memberId !== null) {
+            $accountsQuery->where('accounts.member_id', $memberId);
+        }
+        if ($accountId !== null) {
+            $accountsQuery->where('accounts.id', $accountId);
         }
 
-        return $generated;
-    }
+        $rdAccounts = $accountsQuery->get();
+        if ($rdAccounts->isEmpty()) {
+            return [
+                'summary' => ['due_count' => 0, 'total_due_amount' => 0.0, 'overdue_count' => 0],
+                'by_account' => collect(),
+                'due_installments' => collect(),
+                'all_installments' => collect(),
+            ];
+        }
 
-    /**
-     * Synchronizes RD and Loan installment due/overdue statuses in real time for dashboard & mobile views.
-     */
-    public static function syncAllDues(): array
-    {
-        $generatedRd = self::ensureRdInstallmentSchedules();
-        $rdDues = self::syncRdDues();
-        $loanDues = self::syncLoanDues();
+        $accIds = $rdAccounts->pluck('id')->all();
+        $existingRowsByAcc = DB::table('rd_installments')
+            ->whereIn('account_id', $accIds)
+            ->orderBy('installment_no')
+            ->get()
+            ->groupBy('account_id');
+
+        $missingAccIds = $rdAccounts
+            ->filter(fn ($acc) => !$existingRowsByAcc->has($acc->id) || $existingRowsByAcc->get($acc->id)->isEmpty())
+            ->pluck('id')
+            ->all();
+
+        $creditsByAcc = collect();
+        $interestByAcc = collect();
+        $debitsByAcc = collect();
+        $depositEntriesByAcc = collect();
+
+        if (!empty($missingAccIds)) {
+            $creditsByAcc = DB::table('ledger_entries')
+                ->whereIn('account_id', $missingAccIds)
+                ->where('status', 'posted')
+                ->where('direction', 'credit')
+                ->select('account_id', DB::raw('COALESCE(SUM(amount), 0) as total_credits'))
+                ->groupBy('account_id')
+                ->pluck('total_credits', 'account_id');
+
+            $interestByAcc = DB::table('interest_postings')
+                ->whereIn('account_id', $missingAccIds)
+                ->select('account_id', DB::raw('COALESCE(SUM(interest_amount), 0) as total_interest'))
+                ->groupBy('account_id')
+                ->pluck('total_interest', 'account_id');
+
+            $debitsByAcc = DB::table('ledger_entries')
+                ->whereIn('account_id', $missingAccIds)
+                ->where('status', 'posted')
+                ->where('direction', 'debit')
+                ->select('account_id', DB::raw('COALESCE(SUM(amount), 0) as total_debits'))
+                ->groupBy('account_id')
+                ->pluck('total_debits', 'account_id');
+
+            $depositEntriesByAcc = DB::table('ledger_entries')
+                ->whereIn('account_id', $missingAccIds)
+                ->where('status', 'posted')
+                ->where('direction', 'credit')
+                ->where('description', 'not like', 'Interest posting%')
+                ->where('description', 'not like', 'Auto-accrued interest%')
+                ->where('description', 'not like', 'Auto Simple Interest%')
+                ->where('description', 'not like', 'Auto Compound Interest%')
+                ->where('description', 'not like', 'Simple Interest (%')
+                ->where('description', 'not like', 'Compound Interest (%')
+                ->select('account_id', 'amount', 'posted_at')
+                ->orderBy('posted_at')
+                ->orderBy('id')
+                ->get()
+                ->groupBy('account_id');
+        }
+
+        $allInstallments = collect();
+        $byAccount = [];
+
+        foreach ($rdAccounts as $rd) {
+            $accInstallments = collect();
+            $realRows = $existingRowsByAcc->get($rd->id);
+
+            if ($realRows && $realRows->isNotEmpty()) {
+                foreach ($realRows as $row) {
+                    $remaining = max(0.0, round((float) $row->amount_due + (float) $row->penalty_due - (float) $row->paid_amount, 2));
+                    $status = $row->status;
+                    $daysOverdue = 0;
+                    if ($status !== 'paid' && $remaining > 0) {
+                        if ($row->due_on < $todayStr) {
+                            $status = 'overdue';
+                            $daysOverdue = Carbon::parse($row->due_on)->diffInDays($today);
+                        } elseif ($row->due_on === $todayStr && $status === 'scheduled') {
+                            $status = 'due';
+                        }
+                    }
+                    $accInstallments->push((object) [
+                        'id' => $row->id,
+                        'is_virtual' => false,
+                        'account_id' => $rd->id,
+                        'account_no' => $rd->account_no,
+                        'member_id' => $rd->member_id,
+                        'name' => $rd->member_name,
+                        'member_no' => $rd->member_no,
+                        'phone' => $rd->phone,
+                        'installment_no' => (int) $row->installment_no,
+                        'due_on' => $row->due_on,
+                        'amount_due' => (float) $row->amount_due,
+                        'penalty_due' => (float) $row->penalty_due,
+                        'paid_amount' => (float) $row->paid_amount,
+                        'remaining_due' => $remaining,
+                        'status' => $status,
+                        'days_overdue' => $daysOverdue,
+                        'paid_at' => $row->paid_at,
+                    ]);
+                }
+            } else {
+                $instAmt = (float) ($rd->monthly_commitment > 0 ? $rd->monthly_commitment : $rd->principal);
+                if ($instAmt > 0) {
+                    $freq = strtolower((string) ($rd->deposit_frequency ?: 'monthly'));
+                    $isDaily = in_array($freq, ['daily', 'day'], true);
+
+                    $depositEntries = ($depositEntriesByAcc->get($rd->id) ?? collect())->values();
+                    $earliestDepositStr = $depositEntries->isNotEmpty()
+                        ? Carbon::parse($depositEntries->first()->posted_at)->toDateString()
+                        : null;
+                    $openedStr = $rd->opened_on ?: Carbon::parse($rd->created_at)->toDateString();
+                    $startStr = ($earliestDepositStr && $earliestDepositStr < $openedStr) ? $earliestDepositStr : $openedStr;
+                    $start = Carbon::parse($startStr)->startOfDay();
+
+                    $termMonths = (int) ($rd->term_months ?: 0);
+                    if ($isDaily) {
+                        if ($termMonths > 0) {
+                            $n = $termMonths === 12 ? 365 : ($termMonths * 30);
+                        } elseif ($rd->matures_on) {
+                            $n = max(30, min(730, $start->diffInDays(Carbon::parse($rd->matures_on)) + 1));
+                        } else {
+                            $n = 365;
+                        }
+                    } else {
+                        if ($termMonths > 0) {
+                            $n = $termMonths;
+                        } elseif ($rd->matures_on) {
+                            $end = Carbon::parse($rd->matures_on);
+                            $n = max(12, $start->diffInMonths($end) + ($end->day >= $start->day ? 0 : 1));
+                            if ($n === 11 && $start->diffInDays($end) >= 330) {
+                                $n = 12;
+                            }
+                        } else {
+                            $n = 12;
+                        }
+                    }
+
+                    $netPrincipal = max(0.0, round(
+                        (float) ($creditsByAcc->get($rd->id) ?? 0)
+                        - (float) ($interestByAcc->get($rd->id) ?? 0)
+                        - (float) ($debitsByAcc->get($rd->id) ?? 0),
+                        2
+                    ));
+
+                    // Build deposit chunks matching net principal for accurate paid_at dates
+                    $slices = [];
+                    $remToMatch = $netPrincipal;
+                    foreach ($depositEntries as $de) {
+                        if ($remToMatch <= 0) {
+                            break;
+                        }
+                        $take = min($remToMatch, (float) $de->amount);
+                        if ($take > 0) {
+                            $slices[] = ['rem' => round($take, 2), 'paid_at' => $de->posted_at];
+                            $remToMatch = round($remToMatch - $take, 2);
+                        }
+                    }
+                    if ($remToMatch > 0.009) {
+                        $slices[] = ['rem' => $remToMatch, 'paid_at' => $openedStr];
+                    }
+
+                    $sliceIdx = 0;
+                    for ($i = 1; $i <= $n; $i++) {
+                        $dueOn = $isDaily
+                            ? $start->copy()->addDays($i - 1)->toDateString()
+                            : $start->copy()->addMonthsNoOverflow($i - 1)->toDateString();
+
+                        // Optimization: only build virtual rows up to 31 upcoming scheduled periods past today for daily RDs
+                        if ($isDaily && $dueOn > $todayStr && $i > 1) {
+                            $daysAhead = $today->diffInDays(Carbon::parse($dueOn));
+                            if ($daysAhead > 15 && $sliceIdx >= count($slices)) {
+                                break;
+                            }
+                        }
+
+                        $paid = 0.0;
+                        $paidAt = null;
+                        while ($paid + 0.009 < $instAmt && $sliceIdx < count($slices)) {
+                            $need = round($instAmt - $paid, 2);
+                            $avail = $slices[$sliceIdx]['rem'];
+                            if ($avail <= 0) {
+                                $sliceIdx++;
+                                continue;
+                            }
+                            $alloc = min($need, $avail);
+                            $paid = round($paid + $alloc, 2);
+                            $paidAt = $slices[$sliceIdx]['paid_at'];
+                            $slices[$sliceIdx]['rem'] = round($avail - $alloc, 2);
+                            if ($slices[$sliceIdx]['rem'] <= 0.009) {
+                                $sliceIdx++;
+                            }
+                        }
+
+                        $remaining = max(0.0, round($instAmt - $paid, 2));
+                        $daysOverdue = 0;
+                        if ($remaining <= 0.009) {
+                            $status = 'paid';
+                            $paid = round($instAmt, 2);
+                            $remaining = 0.0;
+                        } elseif ($dueOn < $todayStr) {
+                            $status = 'overdue';
+                            $daysOverdue = Carbon::parse($dueOn)->diffInDays($today);
+                        } elseif ($dueOn === $todayStr) {
+                            $status = 'due';
+                        } elseif ($paid > 0) {
+                            $status = 'partial';
+                        } else {
+                            $status = 'scheduled';
+                        }
+
+                        $accInstallments->push((object) [
+                            'id' => null,
+                            'is_virtual' => true,
+                            'account_id' => $rd->id,
+                            'account_no' => $rd->account_no,
+                            'member_id' => $rd->member_id,
+                            'name' => $rd->member_name,
+                            'member_no' => $rd->member_no,
+                            'phone' => $rd->phone,
+                            'installment_no' => $i,
+                            'due_on' => $dueOn,
+                            'amount_due' => round($instAmt, 2),
+                            'penalty_due' => 0.0,
+                            'paid_amount' => $paid,
+                            'remaining_due' => $remaining,
+                            'status' => $status,
+                            'days_overdue' => $daysOverdue,
+                            'paid_at' => $paidAt,
+                        ]);
+                    }
+                }
+            }
+
+            $accDue = $accInstallments->filter(fn ($inst) =>
+                in_array($inst->status, ['due', 'overdue'], true)
+                || ($inst->status === 'partial' && $inst->due_on <= $todayStr)
+            );
+            $byAccount[$rd->id] = (object) [
+                'account_id' => $rd->id,
+                'total_due' => round((float) $accDue->sum('remaining_due'), 2),
+                'due_count' => $accDue->count(),
+                'overdue_count' => $accDue->where('status', 'overdue')->count(),
+            ];
+
+            foreach ($accInstallments as $inst) {
+                $allInstallments->push($inst);
+            }
+        }
+
+        $dueInstallments = $allInstallments
+            ->filter(fn ($inst) =>
+                in_array($inst->status, ['due', 'overdue'], true)
+                || ($inst->status === 'partial' && $inst->due_on <= $todayStr)
+            )
+            ->sortBy([
+                fn ($a, $b) => ($a->status === 'overdue' ? 0 : ($a->status === 'due' ? 1 : 2)) <=> ($b->status === 'overdue' ? 0 : ($b->status === 'due' ? 1 : 2)),
+                fn ($a, $b) => strcmp($a->due_on, $b->due_on),
+                fn ($a, $b) => $a->installment_no <=> $b->installment_no,
+            ])
+            ->values();
 
         return [
-            'generated_rd_schedules' => $generatedRd,
-            'rd_dues' => $rdDues,
-            'loan_dues' => $loanDues,
+            'summary' => [
+                'due_count' => $dueInstallments->count(),
+                'total_due_amount' => round((float) $dueInstallments->sum('remaining_due'), 2),
+                'overdue_count' => $dueInstallments->where('status', 'overdue')->count(),
+            ],
+            'by_account' => collect($byAccount),
+            'due_installments' => $dueInstallments,
+            'all_installments' => $allInstallments->sortBy([
+                fn ($a, $b) => ($a->status === 'overdue' ? 0 : ($a->status === 'due' ? 1 : ($a->status === 'partial' ? 2 : ($a->status === 'scheduled' ? 3 : 4))))
+                    <=> ($b->status === 'overdue' ? 0 : ($b->status === 'due' ? 1 : ($b->status === 'partial' ? 2 : ($b->status === 'scheduled' ? 3 : 4)))),
+                fn ($a, $b) => strcmp($a->due_on, $b->due_on),
+                fn ($a, $b) => $a->installment_no <=> $b->installment_no,
+            ])->values(),
         ];
     }
 
-    public static function syncLoanDues(): array
+    /**
+     * Computes due and overdue Loan EMIs strictly READ-ONLY without modifying database tables.
+     */
+    public static function readOnlyLoanDues(?int $memberId = null): array
     {
-        $markedDue = DB::table('loan_installments')
-            ->whereDate('due_on', '<=', today())
-            ->where('status', 'scheduled')
-            ->update(['status' => 'due', 'updated_at' => now()]);
+        $todayStr = today()->toDateString();
+        $today = today();
 
-        $markedOverdue = DB::table('loan_installments')
-            ->whereDate('due_on', '<', today())
-            ->whereIn('status', ['scheduled', 'due', 'partial'])
-            ->update(['status' => 'overdue', 'updated_at' => now()]);
+        $q = DB::table('loan_installments')
+            ->join('loan_applications', 'loan_applications.id', '=', 'loan_installments.loan_id')
+            ->leftJoin('members', 'members.id', '=', 'loan_applications.member_id')
+            ->leftJoin('users', 'users.id', '=', 'members.user_id')
+            ->where('loan_installments.status', '!=', 'paid')
+            ->where(function ($sub) use ($todayStr) {
+                $sub->whereIn('loan_installments.status', ['due', 'overdue'])
+                    ->orWhere(function ($q2) use ($todayStr) {
+                        $q2->whereIn('loan_installments.status', ['scheduled', 'partial'])
+                           ->whereDate('loan_installments.due_on', '<=', $todayStr);
+                    });
+            })
+            ->select(
+                'loan_installments.*',
+                'loan_applications.application_no',
+                'loan_applications.loan_category',
+                'loan_applications.outstanding_principal',
+                'loan_applications.member_id',
+                DB::raw("COALESCE(users.name, loan_applications.borrower_name) as name"),
+                DB::raw("COALESCE(users.phone, loan_applications.borrower_phone) as phone"),
+                DB::raw("COALESCE(members.member_no, 'NON-MEMBER') as member_no")
+            )
+            ->orderBy('loan_installments.due_on')
+            ->limit(200);
+
+        if ($memberId !== null) {
+            $q->where('loan_applications.member_id', $memberId);
+        }
+
+        $rows = $q->get()->map(function ($row) use ($todayStr, $today) {
+            $payable = round((float) $row->principal_due + (float) $row->interest_due + (float) $row->penalty_due, 2);
+            $outstanding = max(0.0, round($payable - (float) $row->paid_amount, 2));
+            $daysOverdue = $row->due_on < $todayStr ? Carbon::parse($row->due_on)->diffInDays($today) : 0;
+            $row->total_payable = $payable;
+            $row->total_outstanding = $outstanding;
+            $row->days_overdue = $daysOverdue;
+            if ($daysOverdue > 0) {
+                $row->status = 'overdue';
+            } elseif ($row->status === 'scheduled' && $row->due_on <= $todayStr) {
+                $row->status = 'due';
+            }
+            return $row;
+        });
 
         return [
-            'marked_due' => $markedDue,
-            'marked_overdue' => $markedOverdue,
+            'summary' => [
+                'due_count' => $rows->count(),
+                'total_due_amount' => round((float) $rows->sum('total_outstanding'), 2),
+                'overdue_count' => $rows->where('days_overdue', '>', 0)->count(),
+                'earliest_due_on' => $rows->min('due_on'),
+            ],
+            'installments' => $rows,
         ];
     }
 
     public static function syncRdDues(): array
     {
-        self::ensureRdInstallmentSchedules();
         $markedDue = DB::table('rd_installments')
             ->whereDate('due_on', '<=', today())
             ->where('status', 'scheduled')

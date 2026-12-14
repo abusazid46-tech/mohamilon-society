@@ -901,10 +901,20 @@
                             <td><b style="color:var(--red);">&#8377;{{ number_format((float)($dr->remaining_due ?? ($dr->amount_due + $dr->penalty_due - $dr->paid_amount)), 2) }}</b></td>
                             <td>
                                 @if($can('deposit.create'))
-                                <form method="post" action="/admin/rd-installments/{{$dr->id}}/pay" style="display:inline;margin:0">@csrf
-                                    <input type="hidden" name="payment_mode" value="cash">
-                                    <button class="success" style="padding:3px 8px;font-size:11px;">Collect</button>
-                                </form>
+                                    @if(!empty($dr->id))
+                                    <form method="post" action="/admin/rd-installments/{{$dr->id}}/pay" style="display:inline;margin:0">@csrf
+                                        <input type="hidden" name="payment_mode" value="cash">
+                                        <button class="success" style="padding:3px 8px;font-size:11px;">Collect</button>
+                                    </form>
+                                    @else
+                                    <form method="post" action="/admin/deposits" style="display:inline;margin:0">@csrf
+                                        <input type="hidden" name="account_id" value="{{ $dr->account_id }}">
+                                        <input type="hidden" name="amount" value="{{ number_format((float)($dr->remaining_due ?? $dr->amount_due), 2, '.', '') }}">
+                                        <input type="hidden" name="payment_mode" value="cash">
+                                        <input type="hidden" name="note" value="RD Installment #{{ $dr->installment_no }} ({{ $dr->due_on }})">
+                                        <button class="success" style="padding:3px 8px;font-size:11px;">Collect</button>
+                                    </form>
+                                    @endif
                                 @else
                                 <span class="muted">View only</span>
                                 @endif
@@ -2126,10 +2136,20 @@
             <td>
                 <div style="display: flex; gap: 4px; align-items: center; flex-wrap: wrap;">
                     @if($can('deposit.create'))
-                    <form method="post" action="/admin/rd-installments/{{$inst->id}}/pay" style="display:inline; margin: 0;">@csrf
-                        <select name="payment_mode" style="padding:3px;font-size:11px"><option value="cash">Cash</option><option value="bank">Bank</option></select>
-                        <button class="success" style="padding:3px 7px;font-size:11px">Collect</button>
-                    </form>
+                        @if(!empty($inst->id))
+                        <form method="post" action="/admin/rd-installments/{{$inst->id}}/pay" style="display:inline; margin: 0;">@csrf
+                            <select name="payment_mode" style="padding:3px;font-size:11px"><option value="cash">Cash</option><option value="bank">Bank</option></select>
+                            <button class="success" style="padding:3px 7px;font-size:11px">Collect</button>
+                        </form>
+                        @else
+                        <form method="post" action="/admin/deposits" style="display:inline; margin: 0;">@csrf
+                            <input type="hidden" name="account_id" value="{{ $inst->account_id }}">
+                            <input type="hidden" name="amount" value="{{ number_format((float)($inst->remaining_due ?? $inst->amount_due), 2, '.', '') }}">
+                            <input type="hidden" name="note" value="RD Installment #{{ $inst->installment_no }} ({{ $inst->due_on }})">
+                            <select name="payment_mode" style="padding:3px;font-size:11px"><option value="cash">Cash</option><option value="bank">Bank</option></select>
+                            <button class="success" style="padding:3px 7px;font-size:11px">Collect</button>
+                        </form>
+                        @endif
                     <button type="button" class="button" onclick="openAdvancePayModal({{ $inst->account_id }}, '{{ $inst->account_no }}', '{{ addslashes($inst->name) }}', {{ $inst->amount_due }}, 'daily')" style="padding: 3px 7px; font-size: 11px; background: #059669; color: white; border: none; border-radius: 4px; cursor: pointer;" title="Pay Next 10 Days at once">
                         Pay 10 Days
                     </button>
@@ -5260,21 +5280,33 @@
             }
 
             const paidDateStr = inst.paid_at ? inst.paid_at.substring(0, 10) : '-';
+            const duePayable = Math.max(0, (parseFloat(inst.amount_due) + parseFloat(inst.penalty_due || 0) - parseFloat(inst.paid_amount || 0))).toFixed(2);
             const actionCol = inst.status === 'paid'
-                ? `<div style="display:inline-flex;gap:4px;align-items:center;">
-                     <span style="color: #059669; font-weight: 700; font-size: 11px;"><i class="bi bi-check-circle-fill"></i> Settled (${paidDateStr})</span>
-                     <form method="post" action="/admin/rd-installments/${inst.id}/delete" style="display:inline; margin:0;" onsubmit="return confirm('Reverse / delete payment for installment #${inst.installment_no}?');">
-                         <input type="hidden" name="_token" value="${csrfToken}">
-                         <button class="button danger" style="padding: 2px 5px; font-size: 10px; background:#dc2626; color:white; border:none; border-radius:3px; cursor:pointer;" title="Reverse / Delete Payment">
-                             <i class="bi bi-trash"></i>
-                         </button>
-                     </form>
-                   </div>`
-                : `<form method="post" action="/admin/rd-installments/${inst.id}/pay" style="display:inline; margin:0;" onsubmit="return confirm('Collect single installment #${inst.installment_no} (₹${parseFloat(inst.amount_due).toFixed(2)})?');">
-                    <input type="hidden" name="_token" value="${csrfToken}">
-                    <input type="hidden" name="payment_mode" value="cash">
-                    <button class="button success" style="padding: 2px 7px; font-size: 11px;">Collect Now</button>
-                   </form>`;
+                ? (inst.id
+                    ? `<div style="display:inline-flex;gap:4px;align-items:center;">
+                         <span style="color: #059669; font-weight: 700; font-size: 11px;"><i class="bi bi-check-circle-fill"></i> Settled (${paidDateStr})</span>
+                         <form method="post" action="/admin/rd-installments/${inst.id}/delete" style="display:inline; margin:0;" onsubmit="return confirm('Reverse / delete payment for installment #${inst.installment_no}?');">
+                             <input type="hidden" name="_token" value="${csrfToken}">
+                             <button class="button danger" style="padding: 2px 5px; font-size: 10px; background:#dc2626; color:white; border:none; border-radius:3px; cursor:pointer;" title="Reverse / Delete Payment">
+                                 <i class="bi bi-trash"></i>
+                             </button>
+                         </form>
+                       </div>`
+                    : `<span style="color: #059669; font-weight: 700; font-size: 11px;"><i class="bi bi-check-circle-fill"></i> Verified (${paidDateStr})</span>`)
+                : (inst.id
+                    ? `<form method="post" action="/admin/rd-installments/${inst.id}/pay" style="display:inline; margin:0;" onsubmit="return confirm('Collect single installment #${inst.installment_no} (₹${duePayable})?');">
+                        <input type="hidden" name="_token" value="${csrfToken}">
+                        <input type="hidden" name="payment_mode" value="cash">
+                        <button class="button success" style="padding: 2px 7px; font-size: 11px;">Collect Now</button>
+                       </form>`
+                    : `<form method="post" action="/admin/deposits" style="display:inline; margin:0;" onsubmit="return confirm('Collect RD installment #${inst.installment_no} deposit (₹${duePayable})?');">
+                        <input type="hidden" name="_token" value="${csrfToken}">
+                        <input type="hidden" name="account_id" value="${inst.account_id}">
+                        <input type="hidden" name="amount" value="${duePayable}">
+                        <input type="hidden" name="payment_mode" value="cash">
+                        <input type="hidden" name="note" value="RD Installment #${inst.installment_no} (${inst.due_on})">
+                        <button class="button success" style="padding: 2px 7px; font-size: 11px;">Collect Now</button>
+                       </form>`);
 
             return `
                 <tr style="border-bottom: 1px solid #e2e8f0;">
