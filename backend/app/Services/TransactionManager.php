@@ -363,10 +363,19 @@ final class TransactionManager
         return DB::transaction(function () use ($loanId, $disbursedAmount, $paymentMode, $bankAccountId, $staffId) {
             $loan = DB::table('loan_applications')->where('id', $loanId)->lockForUpdate()->firstOrFail();
 
-            $rate = (float) ($loan->annual_interest_rate ?: LoanSchedule::defaultRate($loan->loan_type));
+            if (isset($loan->monthly_interest_rate) && $loan->monthly_interest_rate !== null) {
+                $rate = (float) $loan->monthly_interest_rate;
+                $unit = 'monthly';
+            } elseif (isset($loan->annual_interest_rate) && $loan->annual_interest_rate !== null && ($loan->interest_rate_unit ?? 'annual') === 'annual') {
+                $rate = (float) $loan->annual_interest_rate;
+                $unit = 'annual';
+            } else {
+                $rate = LoanSchedule::defaultMonthlyRate((string) $loan->loan_type);
+                $unit = 'monthly';
+            }
 
             // 1. Generate Repayment/EMI Schedule
-            LoanSchedule::generate($loan->id, $disbursedAmount, $rate);
+            LoanSchedule::generate($loan->id, $disbursedAmount, $rate, $unit);
 
             // 2. Mark Loan Disbursed
             DB::table('loan_applications')->where('id', $loanId)->update([

@@ -3259,9 +3259,9 @@
                     <div>
                         <label style="font-size: 12px; font-weight: 700; color: #334155; display: block; margin-bottom: 6px;">Loan Scheme</label>
                         <select id="loan-apply-scheme" onchange="onLoanSchemeChange()" style="width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; background: white;">
-                            <option value="standard">Standard Member Credit Scheme (12% p.a.)</option>
-                            <option value="business">Commercial & Trade Expansion Scheme (14% p.a.)</option>
-                            <option value="emergency">Emergency Relief Assistance (10% p.a.)</option>
+                            <option value="standard">Standard Member Credit Scheme (1.00% p.m. Suggested)</option>
+                            <option value="business">Commercial &amp; Trade Expansion Scheme (1.20% p.m. Suggested)</option>
+                            <option value="emergency">Emergency Relief Assistance (0.85% p.m. Suggested)</option>
                         </select>
                     </div>
 
@@ -3292,12 +3292,12 @@
                         <input type="text" id="loan-detail-max-amt" value="&#8377;5,00,000 (85% Cap)" readonly style="width: 100%; padding: 9px 12px; border: 1px solid #e2e8f0; border-radius: 6px; font-size: 13px; background: #f8fafc; font-weight: 700; color: #0f172a;">
                     </div>
                     <div>
-                        <label style="font-size: 11.5px; font-weight: 700; color: #475569; display: block; margin-bottom: 5px;">Loan Interest Rate (%)</label>
-                        <input type="text" id="loan-detail-rate" value="12.00% p.a." readonly style="width: 100%; padding: 9px 12px; border: 1px solid #e2e8f0; border-radius: 6px; font-size: 13px; background: #f8fafc; font-weight: 700; color: #0284c7;">
+                        <label style="font-size: 11.5px; font-weight: 700; color: #0284c7; display: block; margin-bottom: 5px;">Loan Interest Rate (% p.m.) <span style="color:#dc2626">*</span></label>
+                        <input type="number" name="monthly_interest_rate" id="loan-detail-rate" step="0.01" min="0" max="25" value="{{ old('monthly_interest_rate', '1.00') }}" oninput="updateLoanEmiPreview()" required style="width: 100%; padding: 9px 12px; border: 1.5px solid #0284c7; border-radius: 6px; font-size: 13px; background: #ffffff; font-weight: 800; color: #0284c7;">
                     </div>
                     <div>
-                        <label style="font-size: 11.5px; font-weight: 700; color: #475569; display: block; margin-bottom: 5px;">ROI Frequency</label>
-                        <input type="text" value="Monthly" readonly style="width: 100%; padding: 9px 12px; border: 1px solid #e2e8f0; border-radius: 6px; font-size: 13px; background: #f8fafc; color: #334155;">
+                        <label style="font-size: 11.5px; font-weight: 700; color: #475569; display: block; margin-bottom: 5px;">ROI Calculation Unit</label>
+                        <input type="text" value="Per Month (% p.m.)" readonly style="width: 100%; padding: 9px 12px; border: 1px solid #e2e8f0; border-radius: 6px; font-size: 13px; background: #f8fafc; font-weight: 700; color: #334155;">
                     </div>
                 </div>
 
@@ -3379,7 +3379,7 @@
                 <div style="display: grid; grid-template-columns: 1.3fr 1fr 0.9fr 1fr; gap: 14px; margin-bottom: 14px;">
                     <div>
                         <label style="font-size: 12px; font-weight: 700; color: #334155; display: block; margin-bottom: 6px;">Requested Loan Amount (&#8377;) <span style="color:#dc2626">*</span></label>
-                        <input name="amount" id="loan-apply-amount" type="number" min="1000" step=".01" value="{{old('amount')}}" oninput="updateLoanApplyLimits()" placeholder="Enter amount (min 1,000)" required style="width: 100%; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; font-weight: 700;">
+                        <input name="amount" id="loan-apply-amount" type="number" min="1000" step=".01" value="{{old('amount')}}" oninput="updateLoanApplyLimits(); updateLoanEmiPreview();" placeholder="Enter amount (min 1,000)" required style="width: 100%; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; font-weight: 700;">
                     </div>
                     <div>
                         <label style="font-size: 12px; font-weight: 700; color: #334155; display: block; margin-bottom: 6px;">Monthly Income (&#8377;)</label>
@@ -3387,11 +3387,11 @@
                     </div>
                     <div>
                         <label style="font-size: 12px; font-weight: 700; color: #334155; display: block; margin-bottom: 6px;">Tenure (Months) <span style="color:#dc2626">*</span></label>
-                        <input name="tenure_months" type="number" min="1" max="120" value="{{old('tenure_months', 12)}}" required style="width: 100%; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px;">
+                        <input name="tenure_months" id="loan-apply-tenure" type="number" min="1" max="120" value="{{old('tenure_months', 12)}}" oninput="updateLoanEmiPreview()" required style="width: 100%; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px;">
                     </div>
                     <div>
                         <label style="font-size: 12px; font-weight: 700; color: #334155; display: block; margin-bottom: 6px;">EMI Frequency <span style="color:#dc2626">*</span></label>
-                        <select name="emi_frequency" style="width: 100%; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; background: white;">
+                        <select name="emi_frequency" id="loan-apply-freq" onchange="updateLoanEmiPreview()" style="width: 100%; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; background: white;">
                             <option value="monthly" @selected(old('emi_frequency','monthly')==='monthly')>Monthly</option>
                             <option value="weekly" @selected(old('emi_frequency')==='weekly')>Weekly</option>
                             <option value="daily" @selected(old('emi_frequency')==='daily')>Daily</option>
@@ -3399,7 +3399,8 @@
                     </div>
                 </div>
 
-                <div id="loan-apply-limit-hint" style="font-size:12px;margin:2px 0 14px;display:none;padding:8px 12px;border-radius:6px;background:#f8fafc;border:1px solid #e2e8f0;"></div>
+                <div id="loan-apply-limit-hint" style="font-size:12px;margin:2px 0 10px;display:none;padding:8px 12px;border-radius:6px;background:#f8fafc;border:1px solid #e2e8f0;"></div>
+                <div id="loan-emi-preview-bar" style="font-size:12px;margin:2px 0 14px;padding:9px 12px;border-radius:6px;background:#eff6ff;border:1px solid #bfdbfe;color:#1e40af;font-weight:700;display:none;"></div>
 
                 <div style="margin-bottom: 16px;">
                     <label style="font-size: 12px; font-weight: 700; color: #334155; display: block; margin-bottom: 6px;">Purpose of Loan <span style="color:#dc2626">*</span></label>
@@ -3492,10 +3493,14 @@
                     </div>
                 </div>
 
-                <div style="display: grid; grid-template-columns: 1.5fr 1fr 1fr; gap: 16px; margin-bottom: 16px;">
+                <div style="display: grid; grid-template-columns: 1.4fr 1fr 1fr 1fr; gap: 16px; margin-bottom: 16px;">
                     <div>
                         <label style="font-size: 12px; font-weight: 700; color: #334155; display: block; margin-bottom: 6px;">Offer Amount (&#8377;) <span style="color:#dc2626">*</span></label>
                         <input id="loan-offer-amount" name="amount" type="number" min="1000" step=".01" value="{{old('amount')}}" placeholder="Amount" required style="width: 100%; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; font-weight: 700;">
+                    </div>
+                    <div>
+                        <label style="font-size: 12px; font-weight: 700; color: #0284c7; display: block; margin-bottom: 6px;">Interest (% p.m.) <span style="color:#dc2626">*</span></label>
+                        <input name="monthly_interest_rate" type="number" min="0" max="25" step=".01" value="{{old('monthly_interest_rate', '1.00')}}" placeholder="1.00" required style="width: 100%; padding: 9px 12px; border: 1.5px solid #0284c7; border-radius: 6px; font-size: 13px; font-weight: 700;">
                     </div>
                     <div>
                         <label style="font-size: 12px; font-weight: 700; color: #334155; display: block; margin-bottom: 6px;">Tenure (Months) <span style="color:#dc2626">*</span></label>
@@ -3657,7 +3662,9 @@
                         Requested: <b>&#8377;{{number_format($l->amount,2)}}</b><br>
                         @if($l->sanctioned_amount)
                             Sanctioned: <b style="color:var(--green)">&#8377;{{number_format($l->sanctioned_amount,2)}}</b><br>
-                            Rate: {{number_format($l->annual_interest_rate ?: \App\Services\LoanSchedule::defaultRate($l->loan_type), 2)}}% p.a.
+                            Rate: <b>{{number_format(\App\Services\LoanSchedule::effectiveMonthlyRate($l), 2)}}% p.m.</b>
+                        @else
+                            <small class="muted">Applied Rate: {{number_format(\App\Services\LoanSchedule::effectiveMonthlyRate($l), 2)}}% p.m.</small>
                         @endif
                         @if($l->outstanding_principal !== null)
                             <br><small class="muted">Bal: &#8377;{{number_format($l->outstanding_principal,2)}}</small>
@@ -3717,7 +3724,7 @@
                                 <input type="hidden" name="decision" value="approved">
                                 <div style="display:flex;gap:4px;flex-wrap:wrap">
                                     <input name="sanctioned_amount" type="number" value="{{$l->amount}}" style="width:90px;font-size:11px;padding:4px" title="Sanctioned Amount" placeholder="Amount" required>
-                                    <input name="annual_interest_rate" type="number" step=".001" value="{{\App\Services\LoanSchedule::defaultRate($l->loan_type)}}" style="width:60px;font-size:11px;padding:4px" title="Rate %" placeholder="Rate %" required>
+                                    <input name="monthly_interest_rate" type="number" step=".01" min="0" max="25" value="{{ number_format(\App\Services\LoanSchedule::effectiveMonthlyRate($l), 2, '.', '') }}" style="width:68px;font-size:11px;padding:4px" title="Interest Rate (% Per Month)" placeholder="% p.m." required>
                                     <select name="interest_method" style="font-size:11px;padding:4px" title="Interest Method">
                                         <option value="simple" @selected(($l->interest_method ?? 'simple') === 'simple')>Simple</option>
                                         <option value="compound" @selected(($l->interest_method ?? '') === 'compound')>Compound</option>
@@ -4113,23 +4120,43 @@
 
     <!-- Loan JavaScript Helpers -->
     <script>
+        function updateLoanEmiPreview() {
+            const amt = parseFloat(document.getElementById('loan-apply-amount')?.value || '0');
+            const pmRate = parseFloat(document.getElementById('loan-detail-rate')?.value || '0');
+            const tenureMonths = parseInt(document.getElementById('loan-apply-tenure')?.value || '12', 10);
+            const freq = document.getElementById('loan-apply-freq')?.value || 'monthly';
+            const bar = document.getElementById('loan-emi-preview-bar');
+            if (!bar) return;
+            if (!amt || amt < 1000 || tenureMonths <= 0 || isNaN(pmRate)) {
+                bar.style.display = 'none';
+                return;
+            }
+            const periods = freq === 'daily' ? tenureMonths * 30 : (freq === 'weekly' ? Math.ceil(tenureMonths * 4.345) : tenureMonths);
+            const pRate = freq === 'daily' ? (pmRate / 100) / 30 : (freq === 'weekly' ? (pmRate / 100) / 4.345 : (pmRate / 100));
+            const emi = pRate > 0 ? (amt * pRate * Math.pow(1 + pRate, periods)) / (Math.pow(1 + pRate, periods) - 1) : (amt / periods);
+            const firstMonthInterest = amt * (pmRate / 100);
+            bar.style.display = 'block';
+            bar.innerHTML = '📊 Per-Month Calculation Preview: <b>' + pmRate.toFixed(2) + '% p.m.</b> · Month-1 Interest: <b>&#8377;' + firstMonthInterest.toFixed(2) + '</b> · Estimated ' + freq.toUpperCase() + ' EMI (' + periods + ' inst): <b>&#8377;' + emi.toFixed(2) + '</b>';
+        }
+
         function onLoanTypeChange() {
             const type = document.getElementById('loan-apply-type')?.value;
             const rateInput = document.getElementById('loan-detail-rate');
             const schemeSel = document.getElementById('loan-apply-scheme');
             if (rateInput) {
                 if (type === 'business') {
-                    rateInput.value = '14.00% p.a.';
+                    rateInput.value = '1.20';
                     if (schemeSel) schemeSel.value = 'business';
                 } else if (type === 'emergency') {
-                    rateInput.value = '10.00% p.a.';
+                    rateInput.value = '0.85';
                     if (schemeSel) schemeSel.value = 'emergency';
                 } else {
-                    rateInput.value = '12.00% p.a.';
+                    rateInput.value = '1.00';
                     if (schemeSel) schemeSel.value = 'standard';
                 }
             }
             if (typeof updateLoanApplyLimits === 'function') updateLoanApplyLimits();
+            updateLoanEmiPreview();
         }
 
         function onLoanSchemeChange() {

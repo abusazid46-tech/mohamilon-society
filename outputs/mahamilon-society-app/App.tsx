@@ -64,12 +64,13 @@ type LoanForm = {
   purpose: string;
   income: string;
   tenure: string;
+  monthlyInterestRate: string;
   loanCategory: "member_loan" | "additional_loan";
   loanType: "personal" | "business" | "emergency";
   emiFrequency: "daily" | "weekly" | "monthly";
 };
 
-const emptyDashboard: Dashboard = {profile:{name:"",member_no:"",phone:"",email:null,address:"",nominee:"",occupation:null,kyc_status:"not_submitted",total_balance:"0",active_accounts:0,mcs_score:500,maximum_loan:0},accounts:[],payments:[],loans:[],installments:[],repayments:[],notifications:[],ledger:[]};
+const emptyDashboard: Dashboard = { profile: { name: "", member_no: "", phone: "", email: null, address: "", nominee: "", occupation: null, kyc_status: "not_submitted", total_balance: "0", active_accounts: 0, mcs_score: 500, maximum_loan: 0 }, accounts: [], payments: [], loans: [], installments: [], repayments: [], notifications: [], ledger: [] };
 
 const tabs: { id: Tab; label: string; icon: keyof typeof Ionicons.glyphMap }[] = [
   { id: "home", label: "Home", icon: "home-outline" },
@@ -134,6 +135,7 @@ function AppContent() {
     purpose: "",
     income: "",
     tenure: "",
+    monthlyInterestRate: "1.00",
     loanCategory: "member_loan",
     loanType: "personal",
     emiFrequency: "monthly"
@@ -166,25 +168,25 @@ function AppContent() {
       setAuthErrorMessage("Session expired or MPIN changed. Please log in again.");
     });
     checkServerHealth();
-    api.hasSession().then(async (hasSession) => { if(hasSession){setIsLoggedIn(true); await refreshData();} }).catch(() => undefined);
+    api.hasSession().then(async (hasSession) => { if (hasSession) { setIsLoggedIn(true); await refreshData(); } }).catch(() => undefined);
     return () => setOnUnauthorizedHandler(null);
   }, []);
 
   const refreshData = async () => {
     setLoading(true);
     try {
-      const [data,serverSchemes]=await Promise.all([api.dashboard(),api.schemes()]);
+      const [data, serverSchemes] = await Promise.all([api.dashboard(), api.schemes()]);
       setServerStatus({ state: "connected", detail: "Live Server & Database Synchronized" });
       setDashboard(data);
-      setLiveSchemes(serverSchemes.map((s:any)=>({
-        id:String(s.id), title:s.name, type:s.type.toUpperCase()==="FD"?"FD":"RD",
-        frequency:s.deposit_frequency?s.deposit_frequency[0].toUpperCase()+s.deposit_frequency.slice(1):"Monthly",
-        amount:`Minimum ₹${Number(s.minimum_amount).toLocaleString("en-IN")}`,
-        term:s.term_months?`${s.term_months} months`:"Flexible", rate:`${s.annual_rate}% p.a.`,
-        status:"Available", maturity:s.description??"Calculated after approval"
+      setLiveSchemes(serverSchemes.map((s: any) => ({
+        id: String(s.id), title: s.name, type: s.type.toUpperCase() === "FD" ? "FD" : "RD",
+        frequency: s.deposit_frequency ? s.deposit_frequency[0].toUpperCase() + s.deposit_frequency.slice(1) : "Monthly",
+        amount: `Minimum ₹${Number(s.minimum_amount).toLocaleString("en-IN")}`,
+        term: s.term_months ? `${s.term_months} months` : "Flexible", rate: `${s.annual_rate}% p.a.`,
+        status: "Available", maturity: s.description ?? "Calculated after approval"
       } as Scheme)));
-    } catch(error) {
-      if(error instanceof ApiError&&error.status===401){await api.logout();setIsLoggedIn(false);}
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) { await api.logout(); setIsLoggedIn(false); }
       else {
         const msg = error instanceof ApiError ? error.message : "Unable to reach server";
         setServerStatus({ state: "error", detail: msg });
@@ -379,6 +381,7 @@ function AppContent() {
         amount: Number(loanForm.amount),
         purpose: loanForm.purpose,
         monthly_income: Number(loanForm.income),
+        monthly_interest_rate: loanForm.monthlyInterestRate !== "" ? Number(loanForm.monthlyInterestRate) : undefined,
         tenure_months: Number(loanForm.tenure)
       });
       await refreshData();
@@ -387,28 +390,28 @@ function AppContent() {
       Alert.alert("Application failed", error instanceof ApiError ? error.message : "Server unavailable");
       return;
     }
-    setLoanForm({ amount: "", purpose: "", income: "", tenure: "", loanCategory: "member_loan", loanType: "personal", emiFrequency: "monthly" });
+    setLoanForm({ amount: "", purpose: "", income: "", tenure: "", monthlyInterestRate: "1.00", loanCategory: "member_loan", loanType: "personal", emiFrequency: "monthly" });
   };
 
-  const submitPayment = async (payment:any,utr:string) => {
-    if(!utr.trim())return;
-    try{await api.submitPayment(payment.id,utr.trim());await refreshData();Alert.alert("Submitted","Payment is awaiting staff verification.");}
-    catch(error){Alert.alert("Failed",error instanceof ApiError?error.message:"Unable to submit payment");}
+  const submitPayment = async (payment: any, utr: string) => {
+    if (!utr.trim()) return;
+    try { await api.submitPayment(payment.id, utr.trim()); await refreshData(); Alert.alert("Submitted", "Payment is awaiting staff verification."); }
+    catch (error) { Alert.alert("Failed", error instanceof ApiError ? error.message : "Unable to submit payment"); }
   };
 
-  const respondToOffer=async(id:number,decision:"accept"|"decline")=>{
-    try{await api.respondToLoanOffer(id,decision);await refreshData();Alert.alert("Offer updated",`Loan offer ${decision}ed.`);}
-    catch(error){Alert.alert("Unable to update offer",error instanceof ApiError?error.message:"Server unavailable");}
+  const respondToOffer = async (id: number, decision: "accept" | "decline") => {
+    try { await api.respondToLoanOffer(id, decision); await refreshData(); Alert.alert("Offer updated", `Loan offer ${decision}ed.`); }
+    catch (error) { Alert.alert("Unable to update offer", error instanceof ApiError ? error.message : "Server unavailable"); }
   };
 
-  const submitLoanRepayment=async(id:number,amount:number,utr:string)=>{
-    try{await api.submitLoanRepayment(id,amount,utr);await refreshData();Alert.alert("Repayment submitted","Staff will verify the UTR before updating your EMI schedule.");}
-    catch(error){Alert.alert("Repayment failed",error instanceof ApiError?error.message:"Server unavailable");}
+  const submitLoanRepayment = async (id: number, amount: number, utr: string) => {
+    try { await api.submitLoanRepayment(id, amount, utr); await refreshData(); Alert.alert("Repayment submitted", "Staff will verify the UTR before updating your EMI schedule."); }
+    catch (error) { Alert.alert("Repayment failed", error instanceof ApiError ? error.message : "Server unavailable"); }
   };
 
-  const readNotification=async(id:number)=>{try{await api.markNotificationRead(id);await refreshData();}catch{}};
+  const readNotification = async (id: number) => { try { await api.markNotificationRead(id); await refreshData(); } catch { } };
 
-  const submitKyc = async (type:"aadhaar"|"pan"|"photo"|"address_proof") => { const result=await DocumentPicker.getDocumentAsync({type:["image/jpeg","image/png","application/pdf"],copyToCacheDirectory:true}); if(result.canceled)return; setLoading(true); try{await api.uploadKyc(type,result.assets[0]);await refreshData();Alert.alert("KYC uploaded","The document is awaiting staff review.");}catch(error){Alert.alert("Upload failed",error instanceof ApiError?error.message:"Unable to upload document");}finally{setLoading(false);} };
+  const submitKyc = async (type: "aadhaar" | "pan" | "photo" | "address_proof") => { const result = await DocumentPicker.getDocumentAsync({ type: ["image/jpeg", "image/png", "application/pdf"], copyToCacheDirectory: true }); if (result.canceled) return; setLoading(true); try { await api.uploadKyc(type, result.assets[0]); await refreshData(); Alert.alert("KYC uploaded", "The document is awaiting staff review."); } catch (error) { Alert.alert("Upload failed", error instanceof ApiError ? error.message : "Unable to upload document"); } finally { setLoading(false); } };
 
   if (!isLoggedIn) {
     return (
@@ -436,18 +439,18 @@ function AppContent() {
   }
 
   return (
-    <SafeAreaView style={styles.safeArea} edges={["top","left","right"]}>
+    <SafeAreaView style={styles.safeArea} edges={["top", "left", "right"]}>
       <KeyboardAvoidingView
         style={styles.keyboard}
         behavior={Platform.select({ ios: "padding", android: undefined })}
       >
         <View style={styles.appShell}>
-            <ScrollView
+          <ScrollView
             style={styles.content}
             contentContainerStyle={styles.contentInner}
-              showsVerticalScrollIndicator={false}
-              refreshControl={<RefreshControl refreshing={loading} onRefresh={refreshData} />}
-            >
+            showsVerticalScrollIndicator={false}
+            refreshControl={<RefreshControl refreshing={loading} onRefresh={refreshData} />}
+          >
             <MemberHeader profile={dashboard.profile} onLogout={() => api.logout().finally(() => setIsLoggedIn(false))} />
             {activeTab === "home" && (
               <HomeScreen
@@ -471,13 +474,13 @@ function AppContent() {
               />
             )}
             {activeTab === "loan" && (
-              <LoanScreen form={loanForm} setForm={setLoanForm} submitLoan={submitLoan} loans={dashboard.loans} installments={dashboard.installments??[]} repayments={dashboard.repayments??[]} profile={dashboard.profile} respondToOffer={respondToOffer} submitRepayment={submitLoanRepayment} />
+              <LoanScreen form={loanForm} setForm={setLoanForm} submitLoan={submitLoan} loans={dashboard.loans} installments={dashboard.installments ?? []} repayments={dashboard.repayments ?? []} profile={dashboard.profile} respondToOffer={respondToOffer} submitRepayment={submitLoanRepayment} />
             )}
             {activeTab === "kyc" && (
               <KycScreen kycStatus={dashboard.profile.kyc_status} rejectionNote={dashboard.profile.kyc_rejection_note} submitKyc={submitKyc} />
             )}
             {activeTab === "profile" && <ProfileScreen profile={dashboard.profile} dashboard={dashboard} serverStatus={serverStatus} onRetryServer={checkServerHealth} />}
-            {loading && dashboard.profile.name==="" && <ActivityIndicator size="large" color={colors.navy} />}
+            {loading && dashboard.profile.name === "" && <ActivityIndicator size="large" color={colors.navy} />}
           </ScrollView>
           <BottomNav activeTab={activeTab} setActiveTab={setActiveTab} />
           <PassbookModal
@@ -531,7 +534,7 @@ function AuthScreen({
   onRetryServer: () => void;
 }) {
   return (
-    <SafeAreaView style={styles.loginSafe} edges={["top","bottom","left","right"]}>
+    <SafeAreaView style={styles.loginSafe} edges={["top", "bottom", "left", "right"]}>
       <KeyboardAvoidingView
         style={styles.keyboard}
         behavior={Platform.select({ ios: "padding", android: undefined })}
@@ -550,8 +553,8 @@ function AuthScreen({
               serverStatus.state === "connected"
                 ? { backgroundColor: "#ecfdf5", borderColor: "#6ee7b7" }
                 : serverStatus.state === "error"
-                ? { backgroundColor: "#fff1f2", borderColor: "#fda4af" }
-                : { backgroundColor: "#f0f9ff", borderColor: "#bae6fd" }
+                  ? { backgroundColor: "#fff1f2", borderColor: "#fda4af" }
+                  : { backgroundColor: "#f0f9ff", borderColor: "#bae6fd" }
             ]}
           >
             <Ionicons
@@ -893,7 +896,7 @@ function HomeScreen({
         const loanDueCount = Number(dashboard.profile.loan_due_count ?? dueEmis.length);
         const loanDueAmt = Number(
           dashboard.profile.loan_due_amount ??
-            dueEmis.reduce((s: number, i: any) => s + Math.max(0, Number(i.principal_due) + Number(i.interest_due) + Number(i.penalty_due) - Number(i.paid_amount)), 0)
+          dueEmis.reduce((s: number, i: any) => s + Math.max(0, Number(i.principal_due) + Number(i.interest_due) + Number(i.penalty_due) - Number(i.paid_amount)), 0)
         );
         const loanOverdueCount = Number(dashboard.profile.loan_overdue_count ?? dueEmis.filter((i: any) => i.status === "overdue").length);
         if (loanDueCount <= 0) return null;
@@ -1491,15 +1494,15 @@ function LoanScreen({
   installments: any[];
   repayments: any[];
   profile: Dashboard["profile"];
-  respondToOffer: (id:number,decision:"accept"|"decline")=>void;
-  submitRepayment: (id:number,amount:number,utr:string)=>void;
+  respondToOffer: (id: number, decision: "accept" | "decline") => void;
+  submitRepayment: (id: number, amount: number, utr: string) => void;
 }) {
-  const [repaymentForms,setRepaymentForms]=useState<Record<number,{amount:string;utr:string}>>({});
+  const [repaymentForms, setRepaymentForms] = useState<Record<number, { amount: string; utr: string }>>({});
   return (
     <>
       <Panel title="Mahamilon Credit Score" icon="speedometer-outline">
-        <InfoRow label="Current MCS" value={`${profile.mcs_score} / 900`} emphasis/>
-        <InfoRow label="Maximum loan (85% of savings)" value={`₹${Number(profile.maximum_loan).toLocaleString("en-IN")}`}/>
+        <InfoRow label="Current MCS" value={`${profile.mcs_score} / 900`} emphasis />
+        <InfoRow label="Maximum loan (85% of savings)" value={`₹${Number(profile.maximum_loan).toLocaleString("en-IN")}`} />
         <Text style={styles.helperText}>MCS reflects verified deposits, account history, completed loans, and rejected payment or loan events.</Text>
       </Panel>
       <Panel title="Loan Application" icon="document-text-outline">
@@ -1519,14 +1522,20 @@ function LoanScreen({
           ))}
         </View>
         <Text style={styles.fieldLabel}>Loan type</Text>
-        <View style={styles.choiceRow}>{(["personal","business","emergency"] as const).map(value=><Pressable key={value} style={[styles.choice,form.loanType===value&&styles.choiceActive]} onPress={()=>setForm(prev=>({...prev,loanType:value}))}><Text style={[styles.choiceText,form.loanType===value&&styles.choiceTextActive]}>{value==="emergency"?"Emergency health":value}</Text></Pressable>)}</View>
+        <View style={styles.choiceRow}>{(["personal","business","emergency"] as const).map(value=><Pressable key={value} style={[styles.choice,form.loanType===value&&styles.choiceActive]} onPress={()=>setForm(prev=>({...prev,loanType:value,monthlyInterestRate:value==="business"?"1.20":(value==="emergency"?"0.85":"1.00")}))}><Text style={[styles.choiceText,form.loanType===value&&styles.choiceTextActive]}>{value==="emergency"?"Emergency health":value}</Text></Pressable>)}</View>
         <Text style={styles.fieldLabel}>EMI frequency</Text>
-        <View style={styles.choiceRow}>{(["daily","weekly","monthly"] as const).map(value=><Pressable key={value} style={[styles.choice,form.emiFrequency===value&&styles.choiceActive]} onPress={()=>setForm(prev=>({...prev,emiFrequency:value}))}><Text style={[styles.choiceText,form.emiFrequency===value&&styles.choiceTextActive]}>{value}</Text></Pressable>)}</View>
+        <View style={styles.choiceRow}>{(["daily", "weekly", "monthly"] as const).map(value => <Pressable key={value} style={[styles.choice, form.emiFrequency === value && styles.choiceActive]} onPress={() => setForm(prev => ({ ...prev, emiFrequency: value }))}><Text style={[styles.choiceText, form.emiFrequency === value && styles.choiceTextActive]}>{value}</Text></Pressable>)}</View>
         <FormInput
           label="Loan amount"
           value={form.amount}
           keyboardType="numeric"
           onChangeText={(amount) => setForm((prev) => ({ ...prev, amount }))}
+        />
+        <FormInput
+          label="Interest rate (% per month / p.m.)"
+          value={form.monthlyInterestRate}
+          keyboardType="numeric"
+          onChangeText={(monthlyInterestRate) => setForm((prev) => ({ ...prev, monthlyInterestRate }))}
         />
         <FormInput
           label="Purpose"
@@ -1574,7 +1583,12 @@ function LoanScreen({
               {loan.loan_type} · {loan.emi_frequency} EMI · ₹{Number(loan.amount).toLocaleString("en-IN")}
             </Text>
             <InfoRow label="MCS at application" value={String(loan.mcs_snapshot??profile.mcs_score)} />
-            {loan.annual_interest_rate&&<InfoRow label="Loan interest" value={`${loan.annual_interest_rate}% p.a.`}/>}
+            {(loan.monthly_interest_rate!==undefined&&loan.monthly_interest_rate!==null || loan.annual_interest_rate) && (
+              <InfoRow
+                label="Loan interest"
+                value={`${Number(loan.monthly_interest_rate ?? (Number(loan.annual_interest_rate || 0) / 12)).toFixed(2)}% p.m.`}
+              />
+            )}
             {loan.outstanding_principal!==null&&loan.outstanding_principal!==undefined&&<InfoRow label="Outstanding principal" value={`₹${Number(loan.outstanding_principal).toLocaleString("en-IN")}`}/>}
             {Boolean(loan.is_offer)&&loan.status==="submitted"&&<View style={styles.choiceRow}><Pressable style={[styles.choice,styles.choiceActive]} onPress={()=>respondToOffer(loan.id,"accept")}><Text style={styles.choiceTextActive}>Accept offer</Text></Pressable><Pressable style={styles.choice} onPress={()=>respondToOffer(loan.id,"decline")}><Text style={styles.choiceText}>Decline</Text></Pressable></View>}
             {loan.loan_type==="emergency"&&["submitted","under_review"].includes(loan.status)&&<Text style={[styles.helperText,{color:colors.red}]}>Emergency decision due within 3 days of submission.</Text>}
@@ -1593,8 +1607,8 @@ function LoanScreen({
                         item.status === "overdue"
                           ? { backgroundColor: "#fff5f5", borderColor: "#fca5a5" }
                           : isDueOrOverdue
-                          ? { backgroundColor: "#fffbeb", borderColor: "#fcd34d" }
-                          : { backgroundColor: "#f8fafc", borderColor: "#e2e8f0" }
+                            ? { backgroundColor: "#fffbeb", borderColor: "#fcd34d" }
+                            : { backgroundColor: "#f8fafc", borderColor: "#e2e8f0" }
                       ]}
                     >
                       <View style={{ flex: 1, paddingRight: 8 }}>
@@ -1620,15 +1634,15 @@ function LoanScreen({
                     </View>
                   );
                 })}
-              <FormInput label="Repayment amount" value={repaymentForms[loan.id]?.amount??""} keyboardType="numeric" onChangeText={(amount)=>setRepaymentForms(prev=>({...prev,[loan.id]:{amount,utr:prev[loan.id]?.utr??""}}))}/>
-              <FormInput label="Payment UTR" value={repaymentForms[loan.id]?.utr??""} autoCapitalize="characters" onChangeText={(utr)=>setRepaymentForms(prev=>({...prev,[loan.id]:{amount:prev[loan.id]?.amount??"",utr}}))}/>
-              <ActionButton label="Submit Repayment" icon="card-outline" onPress={()=>submitRepayment(loan.id,Number(repaymentForms[loan.id]?.amount),repaymentForms[loan.id]?.utr??"")}/>
+              <FormInput label="Repayment amount" value={repaymentForms[loan.id]?.amount ?? ""} keyboardType="numeric" onChangeText={(amount) => setRepaymentForms(prev => ({ ...prev, [loan.id]: { amount, utr: prev[loan.id]?.utr ?? "" } }))} />
+              <FormInput label="Payment UTR" value={repaymentForms[loan.id]?.utr ?? ""} autoCapitalize="characters" onChangeText={(utr) => setRepaymentForms(prev => ({ ...prev, [loan.id]: { amount: prev[loan.id]?.amount ?? "", utr } }))} />
+              <ActionButton label="Submit Repayment" icon="card-outline" onPress={() => submitRepayment(loan.id, Number(repaymentForms[loan.id]?.amount), repaymentForms[loan.id]?.utr ?? "")} />
             </>}
           </View>
         ))}
       </Panel>
       <Panel title="Repayment History" icon="checkmark-done-outline">
-        {repayments.length===0?<Text style={styles.helperText}>No repayments submitted.</Text>:repayments.map(item=><InfoRow key={item.id} label={`${item.application_no} · ${item.utr}`} value={`₹${Number(item.amount).toLocaleString("en-IN")} · ${item.status}`}/>)}
+        {repayments.length === 0 ? <Text style={styles.helperText}>No repayments submitted.</Text> : repayments.map(item => <InfoRow key={item.id} label={`${item.application_no} · ${item.utr}`} value={`₹${Number(item.amount).toLocaleString("en-IN")} · ${item.status}`} />)}
       </Panel>
     </>
   );
@@ -1769,9 +1783,9 @@ function BottomNav({
   activeTab: Tab;
   setActiveTab: (tab: Tab) => void;
 }) {
-  const insets=useSafeAreaInsets();
+  const insets = useSafeAreaInsets();
   return (
-    <View style={[styles.bottomNav,{paddingBottom:Math.max(insets.bottom,10),minHeight:72+Math.max(insets.bottom,10)}]}>
+    <View style={[styles.bottomNav, { paddingBottom: Math.max(insets.bottom, 10), minHeight: 72 + Math.max(insets.bottom, 10) }]}>
       {tabs.map((tab) => {
         const active = activeTab === tab.id;
         return (
@@ -1869,12 +1883,12 @@ function SchemeCard({ scheme }: { scheme: Scheme }) {
   );
 }
 
-function NotificationList({sendLocalNotification,notifications,readNotification}:{sendLocalNotification:()=>void;notifications:any[];readNotification:(id:number)=>void}) {
+function NotificationList({ sendLocalNotification, notifications, readNotification }: { sendLocalNotification: () => void; notifications: any[]; readNotification: (id: number) => void }) {
   return (
     <Panel title="Notifications" icon="notifications-outline">
-      {notifications.length===0?<Text style={styles.helperText}>No society notifications yet.</Text>:notifications.map(item=>(
-        <Pressable key={item.id} style={styles.notificationItem} onPress={()=>readNotification(item.id)}>
-          <Ionicons name={item.read_at?"mail-open-outline":"mail-unread-outline"} size={20} color={item.read_at?colors.muted:colors.red}/>
+      {notifications.length === 0 ? <Text style={styles.helperText}>No society notifications yet.</Text> : notifications.map(item => (
+        <Pressable key={item.id} style={styles.notificationItem} onPress={() => readNotification(item.id)}>
+          <Ionicons name={item.read_at ? "mail-open-outline" : "mail-unread-outline"} size={20} color={item.read_at ? colors.muted : colors.red} />
           <View style={styles.notificationText}><Text style={styles.cardTitle}>{item.title}</Text><Text style={styles.cardMeta}>{item.message}</Text><Text style={styles.notificationTime}>{new Date(item.created_at).toLocaleString()}</Text></View>
         </Pressable>
       ))}

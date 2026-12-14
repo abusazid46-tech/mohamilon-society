@@ -183,7 +183,12 @@ class MemberController extends Controller
             ],
             'accounts' => $accounts, 'payments' => $payments,
             'receipts' => DB::table('receipts')->where('member_id', $member->id)->latest('id')->limit(50)->get(),
-            'loans' => DB::table('loan_applications')->where('member_id', $member->id)->latest()->get(),
+            'loans' => DB::table('loan_applications')->where('member_id', $member->id)->latest()->get()->map(function ($loan) {
+                $loan->monthly_interest_rate = $loan->monthly_interest_rate !== null
+                    ? (float) $loan->monthly_interest_rate
+                    : ($loan->annual_interest_rate !== null ? round((float) $loan->annual_interest_rate / 12, 2) : \App\Services\LoanSchedule::defaultMonthlyRate((string) $loan->loan_type));
+                return $loan;
+            }),
             'installments' => DB::table('loan_installments')->join('loan_applications','loan_applications.id','=','loan_installments.loan_id')
                 ->where('loan_applications.member_id',$member->id)
                 ->select('loan_installments.*','loan_applications.application_no')
@@ -387,6 +392,7 @@ class MemberController extends Controller
             'loan_type' => 'required|in:personal,business,emergency',
             'emi_frequency' => 'required|in:daily,weekly,monthly',
             'amount' => 'required|numeric|min:1000|max:5000000', 'monthly_income' => 'required|numeric|min:1',
+            'monthly_interest_rate' => 'nullable|numeric|min:0|max:25',
             'tenure_months' => 'required|integer|min:1|max:120', 'purpose' => 'required|string|max:1000',
         ]);
         $member = $this->member($request);
@@ -402,6 +408,9 @@ class MemberController extends Controller
         if ($category === 'member_loan' && $data['loan_type'] !== 'emergency' && (float) $data['amount'] > $limit) {
             return response()->json(['message' => 'Requested amount exceeds 85% savings limit of ₹'.number_format($limit, 2)], 422);
         }
+        $monthlyRate = (isset($data['monthly_interest_rate']) && $data['monthly_interest_rate'] !== '' && $data['monthly_interest_rate'] !== null)
+            ? (float) $data['monthly_interest_rate']
+            : \App\Services\LoanSchedule::defaultMonthlyRate($data['loan_type']);
         $score = CreditScore::recalculate($member->id);
         $insertData = [
             'loan_category' => $category,
@@ -412,6 +421,9 @@ class MemberController extends Controller
             'tenure_months' => $data['tenure_months'],
             'purpose' => $data['purpose'],
             'interest_method' => $member->interest_method ?? 'simple',
+            'monthly_interest_rate' => round($monthlyRate, 3),
+            'interest_rate_unit' => 'monthly',
+            'annual_interest_rate' => round($monthlyRate * 12, 3),
             'application_no' => 'LN'.now()->format('ymd').str_pad((string) random_int(1, 999999), 6, '0', STR_PAD_LEFT),
             'member_id' => $member->id, 'mcs_snapshot' => $score, 'status' => 'submitted',
             'created_at' => now(), 'updated_at' => now(),

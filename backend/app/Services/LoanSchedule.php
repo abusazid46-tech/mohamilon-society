@@ -9,10 +9,32 @@ final class LoanSchedule
 {
     public static function defaultRate(string $type): float
     {
-        return match ($type) { 'business' => 12.0, 'emergency' => 10.0, default => 14.0 };
+        return match ($type) { 'business' => 14.4, 'emergency' => 10.2, default => 12.0 };
     }
 
-    public static function generate(int $loanId, float $principal, float $annualRate): void
+    /**
+     * Suggested default monthly loan interest rate (% per month / p.m.).
+     */
+    public static function defaultMonthlyRate(string $type): float
+    {
+        return match ($type) { 'business' => 1.20, 'emergency' => 0.85, default => 1.00 };
+    }
+
+    /**
+     * Returns the effective per-month interest rate (% p.m.) for a loan record.
+     */
+    public static function effectiveMonthlyRate(object $loan): float
+    {
+        if (isset($loan->monthly_interest_rate) && $loan->monthly_interest_rate !== null) {
+            return (float) $loan->monthly_interest_rate;
+        }
+        if (isset($loan->annual_interest_rate) && $loan->annual_interest_rate !== null) {
+            return round((float) $loan->annual_interest_rate / 12, 3);
+        }
+        return self::defaultMonthlyRate((string) ($loan->loan_type ?? 'personal'));
+    }
+
+    public static function generate(int $loanId, float $principal, float $rate, string $rateUnit = 'monthly'): void
     {
         $loan = DB::table('loan_applications')->where('id', $loanId)->firstOrFail();
         DB::table('loan_installments')->where('loan_id', $loanId)->delete();
@@ -22,8 +44,20 @@ final class LoanSchedule
             'weekly' => max(1, (int) ceil((int) $loan->tenure_months * 4.345)),
             default => max(1, (int) $loan->tenure_months),
         };
-        $periodsPerYear = match ($frequency) { 'daily' => 365, 'weekly' => 52, default => 12 };
-        $periodRate = ($annualRate / 100) / $periodsPerYear;
+        if ($rateUnit === 'monthly') {
+            $monthlyRate = $rate;
+            $annualRate = round($rate * 12, 3);
+            $periodRate = match ($frequency) {
+                'daily' => ($monthlyRate / 100) / 30,
+                'weekly' => ($monthlyRate / 100) / 4.345,
+                default => $monthlyRate / 100,
+            };
+        } else {
+            $annualRate = $rate;
+            $monthlyRate = round($rate / 12, 3);
+            $periodsPerYear = match ($frequency) { 'daily' => 365, 'weekly' => 52, default => 12 };
+            $periodRate = ($annualRate / 100) / $periodsPerYear;
+        }
         $payment = $periodRate > 0
             ? $principal * $periodRate * pow(1 + $periodRate, $periods) / (pow(1 + $periodRate, $periods) - 1)
             : $principal / $periods;
@@ -41,7 +75,10 @@ final class LoanSchedule
             ]);
         }
         DB::table('loan_applications')->where('id', $loanId)->update([
-            'annual_interest_rate' => $annualRate, 'outstanding_principal' => $principal,
+            'annual_interest_rate' => $annualRate,
+            'monthly_interest_rate' => round($monthlyRate, 3),
+            'interest_rate_unit' => $rateUnit,
+            'outstanding_principal' => $principal,
             'repayment_started_on' => today(), 'next_due_on' => DB::table('loan_installments')->where('loan_id',$loanId)->min('due_on'),
             'updated_at' => now(),
         ]);

@@ -969,7 +969,8 @@ class AdminController extends Controller
         $data = $request->validate([
             'decision' => 'required|in:approved,rejected',
             'sanctioned_amount' => 'nullable|numeric|min:1',
-            'annual_interest_rate' => 'nullable|numeric|min:0|max:36',
+            'monthly_interest_rate' => 'nullable|numeric|min:0|max:25',
+            'annual_interest_rate' => 'nullable|numeric|min:0|max:300',
             'interest_method' => 'nullable|in:simple,compound',
             'note' => 'required_if:decision,rejected|nullable|string|max:1000',
         ], [
@@ -987,16 +988,29 @@ class AdminController extends Controller
             abort_if($sanctioned !== null && $sanctioned > $maximum, 422, 'Sanctioned amount cannot exceed 85% of savings (₹'.number_format($maximum, 2).').');
         }
 
+        $monthlyRate = null;
+        if (isset($data['monthly_interest_rate']) && $data['monthly_interest_rate'] !== '' && $data['monthly_interest_rate'] !== null) {
+            $monthlyRate = (float) $data['monthly_interest_rate'];
+        } elseif (isset($loan->monthly_interest_rate) && $loan->monthly_interest_rate !== null) {
+            $monthlyRate = (float) $loan->monthly_interest_rate;
+        } elseif (isset($data['annual_interest_rate']) && $data['annual_interest_rate'] !== '' && $data['annual_interest_rate'] !== null) {
+            $monthlyRate = round((float) $data['annual_interest_rate'] / 12, 3);
+        } else {
+            $monthlyRate = LoanSchedule::defaultMonthlyRate((string) $loan->loan_type);
+        }
+
         $after = [
             'status' => $data['decision'], 'sanctioned_amount' => $sanctioned,
+            'monthly_interest_rate' => $monthlyRate,
+            'interest_rate_unit' => 'monthly',
+            'annual_interest_rate' => round($monthlyRate * 12, 3),
             'interest_method' => $data['interest_method'] ?? ($loan->interest_method ?? 'simple'),
             'decision_note' => $data['note'] ?? null, 'decided_by' => $request->user()->id,
             'decided_at' => now(), 'updated_at' => now(),
         ];
         DB::table('loan_applications')->where('id', $id)->update($after);
         if ($data['decision']==='approved') {
-            $rate = (float)($data['annual_interest_rate'] ?? LoanSchedule::defaultRate($loan->loan_type));
-            LoanSchedule::generate($id,$sanctioned,$rate);
+            LoanSchedule::generate($id, $sanctioned, $monthlyRate, 'monthly');
         }
         if ($loan->member_id) {
             CreditScore::recalculate($loan->member_id);
@@ -1530,6 +1544,7 @@ class AdminController extends Controller
         $validator = Validator::make($request->all(), [
             'member_id' => 'required|exists:members,id', 'loan_type' => 'required|in:personal,business,emergency',
             'emi_frequency' => 'required|in:daily,weekly,monthly', 'amount' => 'required|numeric|min:1000',
+            'monthly_interest_rate' => 'nullable|numeric|min:0|max:25',
             'tenure_months' => 'required|integer|min:1|max:120', 'purpose' => 'required|string|max:1000',
             'offer_days' => 'required|integer|min:1|max:90',
         ]);
@@ -1545,11 +1560,16 @@ class AdminController extends Controller
                 'amount' => 'Offer amount cannot exceed ₹'.number_format($maximumOffer, 2).' (85% of this member\'s active savings of ₹'.number_format($savings, 2).').',
             ], 'loanOffer')->withInput();
         }
+        $monthlyRate = (isset($data['monthly_interest_rate']) && $data['monthly_interest_rate'] !== '' && $data['monthly_interest_rate'] !== null)
+            ? (float) $data['monthly_interest_rate']
+            : LoanSchedule::defaultMonthlyRate($data['loan_type']);
         $score = CreditScore::recalculate($member->id);
         $id = DB::table('loan_applications')->insertGetId([
             'application_no' => 'LO'.now()->format('ymd').str_pad((string) random_int(1,999999),6,'0',STR_PAD_LEFT),
             'member_id' => $member->id, 'loan_type' => $data['loan_type'], 'emi_frequency' => $data['emi_frequency'],
             'amount' => $data['amount'], 'monthly_income' => 0, 'tenure_months' => $data['tenure_months'],
+            'monthly_interest_rate' => round($monthlyRate, 3), 'interest_rate_unit' => 'monthly',
+            'annual_interest_rate' => round($monthlyRate * 12, 3),
             'purpose' => $data['purpose'], 'mcs_snapshot' => $score, 'is_offer' => true,
             'offer_expires_at' => now()->addDays($data['offer_days']), 'status' => 'submitted',
             'created_at' => now(), 'updated_at' => now(),
@@ -1575,6 +1595,7 @@ class AdminController extends Controller
             'amount' => 'required|numeric|min:1000',
             'tenure_months' => 'required|integer|min:1|max:120',
             'emi_frequency' => 'nullable|in:daily,weekly,monthly',
+            'monthly_interest_rate' => 'nullable|numeric|min:0|max:25',
             'interest_method' => 'nullable|in:simple,compound',
             'purpose' => 'required|string|max:1000',
             'guarantor_name' => 'nullable|string|max:150',
@@ -1621,6 +1642,10 @@ class AdminController extends Controller
 
         $appNo = SequenceService::nextLoanApplicationNo();
 
+        $monthlyRate = (isset($data['monthly_interest_rate']) && $data['monthly_interest_rate'] !== '' && $data['monthly_interest_rate'] !== null)
+            ? (float) $data['monthly_interest_rate']
+            : LoanSchedule::defaultMonthlyRate($data['loan_type']);
+
         $id = DB::table('loan_applications')->insertGetId([
             'application_no' => $appNo,
             'member_id' => $memberId,
@@ -1634,6 +1659,9 @@ class AdminController extends Controller
             'loan_type' => $data['loan_type'],
             'emi_frequency' => $data['emi_frequency'] ?? 'monthly',
             'interest_method' => $data['interest_method'] ?? 'simple',
+            'monthly_interest_rate' => round($monthlyRate, 3),
+            'interest_rate_unit' => 'monthly',
+            'annual_interest_rate' => round($monthlyRate * 12, 3),
             'amount' => $data['amount'],
             'monthly_income' => (float) ($data['monthly_income'] ?? 0),
             'tenure_months' => $data['tenure_months'],

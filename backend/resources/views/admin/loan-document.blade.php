@@ -80,7 +80,7 @@
             <div class="kpi-grid">
                 <div class="kpi"><label>Loan Application No</label><strong>{{ $loan->application_no }}</strong></div>
                 <div class="kpi"><label>Requested / Sanctioned</label><strong>₹{{ number_format((float) ($loan->sanctioned_amount ?: $loan->amount), 2) }}</strong></div>
-                <div class="kpi"><label>Interest Rate & Method</label><strong>{{ number_format((float) ($loan->annual_interest_rate ?: \App\Services\LoanSchedule::defaultRate($loan->loan_type)), 2) }}% ({{ ucfirst($loan->interest_method ?? 'simple') }})</strong></div>
+                <div class="kpi"><label>Interest Rate & Method</label><strong>{{ number_format(\App\Services\LoanSchedule::effectiveMonthlyRate($loan), 2) }}% p.m. ({{ ucfirst($loan->interest_method ?? 'simple') }})</strong></div>
                 <div class="kpi"><label>Current Status</label><strong style="text-transform:uppercase">{{ str_replace('_', ' ', $loan->status) }}</strong></div>
             </div>
 

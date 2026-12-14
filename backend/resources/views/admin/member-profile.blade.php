@@ -516,7 +516,7 @@
                                 <td><b>{{ $loan->application_no }}</b></td>
                                 <td>{{ ucwords($loan->loan_type) }}</td>
                                 <td>₹{{ number_format($loan->sanctioned_amount ?: $loan->amount, 2) }}</td>
-                                <td>{{ $loan->annual_interest_rate ?: '12.00' }}%</td>
+                                <td>{{ number_format(\App\Services\LoanSchedule::effectiveMonthlyRate($loan), 2) }}% p.m.</td>
                                 <td>{{ $loan->tenure_months }} Mos</td>
                                 <td class="amount-neg">₹{{ number_format($loan->outstanding_principal ?: 0, 2) }}</td>
                                 <td>{{ $loan->repayment_started_on ? \Carbon\Carbon::parse($loan->repayment_started_on)->format('d M Y') : '—' }}</td>
