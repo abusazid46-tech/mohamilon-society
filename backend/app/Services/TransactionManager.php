@@ -466,17 +466,23 @@ final class TransactionManager
         string $paymentMode = 'cash',
         ?int $bankAccountId = null,
         ?string $utr = null,
-        ?int $staffId = null
+        ?int $staffId = null,
+        string $paymentType = 'regular_emi'
     ): array {
         if ($amount <= 0) {
             throw new InvalidArgumentException('EMI payment amount must be greater than zero.');
         }
 
-        return DB::transaction(function () use ($loanId, $amount, $paymentMode, $bankAccountId, $utr, $staffId) {
+        $normalizedType = in_array($paymentType, ['regular_emi', 'interest_only', 'part_payment'], true)
+            ? $paymentType
+            : 'regular_emi';
+        $typeLabel = LoanSchedule::paymentTypeLabel($normalizedType);
+
+        return DB::transaction(function () use ($loanId, $amount, $paymentMode, $bankAccountId, $utr, $staffId, $normalizedType, $typeLabel) {
             $loan = DB::table('loan_applications')->where('id', $loanId)->lockForUpdate()->firstOrFail();
 
-            // 1. Waterfall Repayment: Penalty -> Interest -> Principal
-            $allocation = LoanSchedule::applyRepayment($loanId, $amount);
+            // 1. Apply repayment using selected mode (Regular EMI / Only Interest / Part Payment)
+            $allocation = LoanSchedule::applyRepayment($loanId, $amount, $normalizedType);
 
             // 2. Persist in loan_repayments
             $txRef = SequenceService::nextTransactionRef();
@@ -484,6 +490,7 @@ final class TransactionManager
                 'reference' => 'LR' . now()->format('ymd') . str_pad((string) random_int(1, 999999), 6, '0', STR_PAD_LEFT),
                 'loan_id' => $loanId,
                 'amount' => $amount,
+                'payment_type' => $normalizedType,
                 'principal_component' => $allocation['principal'],
                 'interest_component' => $allocation['interest'],
                 'penalty_component' => $allocation['penalty'],
@@ -504,7 +511,7 @@ final class TransactionManager
                 'credit',
                 'emi_collection',
                 $amount,
-                "EMI payment for loan {$loan->application_no}",
+                "{$typeLabel} for loan {$loan->application_no}",
                 $staffId,
                 'loan_repayment',
                 $repaymentId
@@ -520,7 +527,7 @@ final class TransactionManager
                     'income',
                     'loan_interest',
                     $allocation['interest'],
-                    "Interest received on loan {$loan->application_no}",
+                    "Interest received ({$typeLabel}) on loan {$loan->application_no}",
                     $staffId,
                     'loan_repayment',
                     $repaymentId
@@ -547,7 +554,7 @@ final class TransactionManager
                 null,
                 $loanId,
                 $txRef,
-                "Principal: ₹{$allocation['principal']}, Interest: ₹{$allocation['interest']}, Penalty: ₹{$allocation['penalty']}",
+                "{$typeLabel} · Principal: ₹{$allocation['principal']}, Interest: ₹{$allocation['interest']}, Penalty: ₹{$allocation['penalty']}",
                 $staffId,
                 null,
                 $loan->borrower_name ?? null
@@ -561,8 +568,8 @@ final class TransactionManager
                 MemberNotifier::send(
                     $userId,
                     'loan',
-                    'EMI Payment Received',
-                    "EMI payment of ₹" . number_format($amount, 2) . " accepted for loan {$loan->application_no}. Receipt: {$receipt->receipt_no}",
+                    "{$typeLabel} Received",
+                    "{$typeLabel} of ₹" . number_format($amount, 2) . " accepted for loan {$loan->application_no}. Receipt: {$receipt->receipt_no}",
                     'emi-paid-' . $repaymentId,
                     '/loan'
                 );
@@ -571,6 +578,7 @@ final class TransactionManager
             return [
                 'repayment_id' => $repaymentId,
                 'receipt_no' => $receipt->receipt_no,
+                'payment_type' => $normalizedType,
                 'allocated' => $allocation,
                 'credit_score' => $score,
             ];

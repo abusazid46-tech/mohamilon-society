@@ -331,7 +331,31 @@ class AdminController extends Controller
                     DB::raw("CASE WHEN loan_applications.member_id IS NOT NULL THEN (SELECT COALESCE(SUM(outstanding_principal),0) FROM loan_applications la WHERE la.member_id=loan_applications.member_id AND la.status IN ('approved','disbursed') AND la.id != loan_applications.id) ELSE 0 END as existing_outstanding"),
                     DB::raw("CASE WHEN loan_applications.member_id IS NOT NULL THEN (SELECT COUNT(*) FROM loan_applications la WHERE la.member_id=loan_applications.member_id AND la.id != loan_applications.id) ELSE 0 END as previous_loans_count")
                 )
-                ->latest('loan_applications.id')->limit(150)->get(),
+                ->latest('loan_applications.id')->limit(150)->get()
+                ->map(function ($loan) use ($loanDues) {
+                    $openRows = $loanDues['installments']->where('loan_id', $loan->id);
+                    $nextRow = $openRows->first();
+                    if (!$nextRow && $loan->status === 'disbursed') {
+                        $nextRow = DB::table('loan_installments')
+                            ->where('loan_id', $loan->id)
+                            ->where('status', '!=', 'paid')
+                            ->orderBy('installment_no')
+                            ->first();
+                    }
+                    $paidPen = $nextRow ? min((float) $nextRow->penalty_due, (float) $nextRow->paid_amount) : 0.0;
+                    $paidInt = $nextRow ? min((float) $nextRow->interest_due, max(0.0, (float) $nextRow->paid_amount - (float) $nextRow->penalty_due)) : 0.0;
+                    $remPen = $nextRow ? max(0.0, round((float) $nextRow->penalty_due - $paidPen, 2)) : 0.0;
+                    $remInt = $nextRow
+                        ? max(0.0, round((float) $nextRow->interest_due - $paidInt, 2))
+                        : round(((float) ($loan->outstanding_principal ?? 0)) * (LoanSchedule::effectiveMonthlyRate($loan) / 100), 2);
+                    $remTotal = $nextRow
+                        ? max(0.0, round((float) $nextRow->principal_due + (float) $nextRow->interest_due + (float) $nextRow->penalty_due - (float) $nextRow->paid_amount, 2))
+                        : $remInt;
+                    $loan->next_interest_due = $remInt;
+                    $loan->next_penalty_due = $remPen;
+                    $loan->next_total_due = $remTotal;
+                    return $loan;
+                }),
             'repayments' => DB::table('loan_repayments')->join('loan_applications','loan_applications.id','=','loan_repayments.loan_id')
                 ->leftJoin('members','members.id','=','loan_applications.member_id')->leftJoin('users','users.id','=','members.user_id')
                 ->select('loan_repayments.*','loan_applications.application_no','loan_applications.loan_category', DB::raw("COALESCE(users.name, loan_applications.borrower_name) as name"))
@@ -1116,6 +1140,7 @@ class AdminController extends Controller
             'monthly_interest_rate' => 'nullable|numeric|min:0|max:25',
             'annual_interest_rate' => 'nullable|numeric|min:0|max:300',
             'interest_method' => 'nullable|in:simple,compound',
+            'repayment_mode' => 'nullable|in:standard_emi,interest_only,flexible_part',
             'note' => 'required_if:decision,rejected|nullable|string|max:1000',
         ], [
             'note.required_if' => 'A rejection reason is mandatory when rejecting a loan application.',
@@ -1143,18 +1168,21 @@ class AdminController extends Controller
             $monthlyRate = LoanSchedule::defaultMonthlyRate((string) $loan->loan_type);
         }
 
+        $repaymentMode = $data['repayment_mode'] ?? ($loan->repayment_mode ?? 'standard_emi');
+
         $after = [
             'status' => $data['decision'], 'sanctioned_amount' => $sanctioned,
             'monthly_interest_rate' => $monthlyRate,
             'interest_rate_unit' => 'monthly',
             'annual_interest_rate' => round($monthlyRate * 12, 3),
             'interest_method' => $data['interest_method'] ?? ($loan->interest_method ?? 'simple'),
+            'repayment_mode' => $repaymentMode,
             'decision_note' => $data['note'] ?? null, 'decided_by' => $request->user()->id,
             'decided_at' => now(), 'updated_at' => now(),
         ];
         DB::table('loan_applications')->where('id', $id)->update($after);
         if ($data['decision']==='approved') {
-            LoanSchedule::generate($id, $sanctioned, $monthlyRate, 'monthly');
+            LoanSchedule::generate($id, $sanctioned, $monthlyRate, 'monthly', $repaymentMode);
         }
         if ($loan->member_id) {
             CreditScore::recalculate($loan->member_id);
@@ -1175,6 +1203,7 @@ class AdminController extends Controller
         $data = $request->validate([
             'monthly_interest_rate' => 'required|numeric|min:0|max:25',
             'interest_method' => 'nullable|in:simple,compound',
+            'repayment_mode' => 'nullable|in:standard_emi,interest_only,flexible_part',
             'reason' => 'nullable|string|max:500',
         ]);
 
@@ -1186,29 +1215,31 @@ class AdminController extends Controller
             'annual_interest_rate' => $loan->annual_interest_rate,
             'interest_rate_unit' => $loan->interest_rate_unit ?? 'annual',
             'interest_method' => $loan->interest_method ?? 'simple',
+            'repayment_mode' => $loan->repayment_mode ?? 'standard_emi',
         ];
 
         $result = LoanSchedule::updateRateAndRecalculateRemaining(
             $id,
             (float) $data['monthly_interest_rate'],
-            $data['interest_method'] ?? null
+            $data['interest_method'] ?? null,
+            $data['repayment_mode'] ?? null
         );
 
         $this->audit($request, 'loan.interest_updated', 'loan_application', $id, $before, $result + ['reason' => $data['reason'] ?? null]);
 
         if ($loan->member_id) {
-            $emiNote = $result['emi_estimate'] ? ' Revised EMI: ₹' . number_format((float) $result['emi_estimate'], 2) . '.' : '';
+            $emiNote = $result['emi_estimate'] ? ' Revised EMI / Interest: ₹' . number_format((float) $result['emi_estimate'], 2) . '.' : '';
             MemberNotifier::send(
                 MemberNotifier::memberUserId($loan->member_id),
                 'loan_interest_updated',
-                'Loan interest rate updated',
-                'Loan ' . $loan->application_no . ' interest rate has been updated to ' . number_format((float) $data['monthly_interest_rate'], 2) . '% p.m.' . $emiNote,
+                'Loan terms updated',
+                'Loan ' . $loan->application_no . ' updated to ' . number_format((float) $data['monthly_interest_rate'], 2) . '% p.m. (' . LoanSchedule::repaymentModeLabel($result['repayment_mode']) . ').' . $emiNote,
                 'loan-rate-' . $id . '-' . now()->timestamp,
                 '/loan'
             );
         }
 
-        $msg = "Loan {$loan->application_no} rate updated to " . number_format((float) $data['monthly_interest_rate'], 2) . "% p.m. (" . ucfirst($result['interest_method']) . ").";
+        $msg = "Loan {$loan->application_no} updated to " . number_format((float) $data['monthly_interest_rate'], 2) . "% p.m. (" . ucfirst($result['interest_method']) . " · " . LoanSchedule::repaymentModeLabel($result['repayment_mode']) . ").";
         if ($result['recalculated_installments'] > 0) {
             $msg .= " Recalculated {$result['recalculated_installments']} remaining unpaid EMI(s) cleanly (paid EMIs preserved).";
         }
@@ -1222,13 +1253,15 @@ class AdminController extends Controller
         $repayment = DB::table('loan_repayments')->where('id',$id)->firstOrFail();
         abort_unless($repayment->status==='submitted',409,'Repayment is not awaiting review.');
         $loan = DB::table('loan_applications')->where('id',$repayment->loan_id)->firstOrFail();
-        $allocation = DB::transaction(function () use ($request,$repayment,$data,$loan) {
+        $paymentType = $repayment->payment_type ?? 'regular_emi';
+        $typeLabel = LoanSchedule::paymentTypeLabel($paymentType);
+        $allocation = DB::transaction(function () use ($request,$repayment,$data,$loan,$paymentType,$typeLabel) {
             DB::table('loan_repayments')->where('id',$repayment->id)->update([
                 'status'=>$data['decision'],'review_note'=>$data['note']??null,'reviewed_by'=>$request->user()->id,
                 'reviewed_at'=>now(),'updated_at'=>now(),
             ]);
             if ($data['decision'] !== 'accepted') return null;
-            $allocation = LoanSchedule::applyRepayment($loan->id,(float)$repayment->amount);
+            $allocation = LoanSchedule::applyRepayment($loan->id,(float)$repayment->amount, $paymentType);
             DB::table('loan_repayments')->where('id',$repayment->id)->update([
                 'principal_component'=>$allocation['principal'],
                 'interest_component'=>$allocation['interest'],
@@ -1254,7 +1287,7 @@ class AdminController extends Controller
                     null,
                     $loan->id,
                     $repayment->reference,
-                    "Repayment accepted. Principal: ₹{$allocation['principal']}, Interest: ₹{$allocation['interest']}, Penalty: ₹{$allocation['penalty']}",
+                    "{$typeLabel} accepted. Principal: ₹{$allocation['principal']}, Interest: ₹{$allocation['interest']}, Penalty: ₹{$allocation['penalty']}",
                     $request->user()->id,
                     null,
                     $loan->borrower_name ?? null
@@ -1733,7 +1766,7 @@ class AdminController extends Controller
         $this->permit($request, 'loan.offer');
         $validator = Validator::make($request->all(), [
             'member_id' => 'required|exists:members,id', 'loan_type' => 'required|in:personal,business,emergency',
-            'emi_frequency' => 'required|in:daily,weekly,monthly', 'amount' => 'required|numeric|min:1000',
+            'emi_frequency' => 'required|in:daily,weekly,monthly', 'repayment_mode' => 'nullable|in:standard_emi,interest_only,flexible_part', 'amount' => 'required|numeric|min:1000',
             'monthly_interest_rate' => 'nullable|numeric|min:0|max:25',
             'tenure_months' => 'required|integer|min:1|max:120', 'purpose' => 'required|string|max:1000',
             'offer_days' => 'required|integer|min:1|max:90',
@@ -1757,6 +1790,7 @@ class AdminController extends Controller
         $id = DB::table('loan_applications')->insertGetId([
             'application_no' => 'LO'.now()->format('ymd').str_pad((string) random_int(1,999999),6,'0',STR_PAD_LEFT),
             'member_id' => $member->id, 'loan_type' => $data['loan_type'], 'emi_frequency' => $data['emi_frequency'],
+            'repayment_mode' => $data['repayment_mode'] ?? 'standard_emi',
             'amount' => $data['amount'], 'monthly_income' => 0, 'tenure_months' => $data['tenure_months'],
             'monthly_interest_rate' => round($monthlyRate, 3), 'interest_rate_unit' => 'monthly',
             'annual_interest_rate' => round($monthlyRate * 12, 3),
@@ -1785,6 +1819,7 @@ class AdminController extends Controller
             'amount' => 'required|numeric|min:1000',
             'tenure_months' => 'required|integer|min:1|max:120',
             'emi_frequency' => 'nullable|in:daily,weekly,monthly',
+            'repayment_mode' => 'nullable|in:standard_emi,interest_only,flexible_part',
             'monthly_interest_rate' => 'nullable|numeric|min:0|max:25',
             'interest_method' => 'nullable|in:simple,compound',
             'purpose' => 'required|string|max:1000',
@@ -1848,6 +1883,7 @@ class AdminController extends Controller
             'loan_category' => $category,
             'loan_type' => $data['loan_type'],
             'emi_frequency' => $data['emi_frequency'] ?? 'monthly',
+            'repayment_mode' => $data['repayment_mode'] ?? 'standard_emi',
             'interest_method' => $data['interest_method'] ?? 'simple',
             'monthly_interest_rate' => round($monthlyRate, 3),
             'interest_rate_unit' => 'monthly',
@@ -2375,19 +2411,27 @@ class AdminController extends Controller
         $data = $request->validate([
             'amount' => 'required|numeric|min:1',
             'payment_mode' => 'required|in:cash,bank,upi',
+            'payment_type' => 'nullable|in:regular_emi,interest_only,part_payment',
             'bank_account_id' => 'nullable|exists:bank_accounts,id',
             'utr' => 'nullable|string|max:80',
         ]);
-        $result = TransactionManager::recordEmiPayment(
-            $id,
-            (float) $data['amount'],
-            $data['payment_mode'],
-            isset($data['bank_account_id']) ? (int) $data['bank_account_id'] : null,
-            $data['utr'] ?? null,
-            $request->user()->id
-        );
+        $paymentType = $data['payment_type'] ?? 'regular_emi';
+        try {
+            $result = TransactionManager::recordEmiPayment(
+                $id,
+                (float) $data['amount'],
+                $data['payment_mode'],
+                isset($data['bank_account_id']) ? (int) $data['bank_account_id'] : null,
+                $data['utr'] ?? null,
+                $request->user()->id,
+                $paymentType
+            );
+        } catch (\InvalidArgumentException $e) {
+            return back()->with('error', $e->getMessage());
+        }
         $this->audit($request, 'loan.emi_paid', 'loan_application', $id, null, $result);
-        return back()->with('ok', "EMI payment of ₹" . number_format($data['amount'], 2) . " accepted. Receipt No: {$result['receipt_no']}");
+        $typeLabel = LoanSchedule::paymentTypeLabel($paymentType);
+        return back()->with('ok', "{$typeLabel} of ₹" . number_format($data['amount'], 2) . " accepted (Principal: ₹" . number_format($result['allocated']['principal'], 2) . ", Interest: ₹" . number_format($result['allocated']['interest'], 2) . "). Receipt No: {$result['receipt_no']}");
     }
 
     public function createFd(Request $request)

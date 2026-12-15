@@ -90,7 +90,7 @@
                 <div class="info-row"><label>Membership / Type:</label><b>{{ $loan->member_no === 'NON-MEMBER' ? 'Non-Member Borrower' : $loan->member_no }}</b></div>
                 <div class="info-row"><label>Mobile Phone:</label><b>{{ $loan->borrower_display_phone ?: '—' }}</b></div>
                 <div class="info-row"><label>Occupation:</label><b>{{ $loan->borrower_display_occupation ?: '—' }}</b></div>
-                <div class="info-row"><label>Loan Type / Frequency:</label><b>{{ ucfirst($loan->loan_type) }} · {{ ucfirst($loan->emi_frequency) }} EMI</b></div>
+                <div class="info-row"><label>Loan Type / Repayment:</label><b>{{ ucfirst($loan->loan_type) }} · {{ \App\Services\LoanSchedule::repaymentModeLabel($loan->repayment_mode ?? 'standard_emi') }} ({{ ucfirst($loan->emi_frequency) }})</b></div>
                 <div class="info-row"><label>Tenure / Outstanding:</label><b>{{ $loan->tenure_months }} Months · Bal ₹{{ number_format((float) ($loan->outstanding_principal ?? 0), 2) }}</b></div>
                 <div class="info-row"><label>Guarantor:</label><b>{{ $loan->guarantor_name ?: 'None' }} {{ $loan->guarantor_phone ? '(' . $loan->guarantor_phone . ')' : '' }}</b></div>
                 <div class="info-row"><label>Applied On:</label><b>{{ \Carbon\Carbon::parse($loan->created_at)->format('d M Y') }}</b></div>

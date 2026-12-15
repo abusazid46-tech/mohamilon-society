@@ -187,6 +187,14 @@ class MemberController extends Controller
                 $loan->monthly_interest_rate = $loan->monthly_interest_rate !== null
                     ? (float) $loan->monthly_interest_rate
                     : ($loan->annual_interest_rate !== null ? round((float) $loan->annual_interest_rate / 12, 2) : \App\Services\LoanSchedule::defaultMonthlyRate((string) $loan->loan_type));
+                $loan->repayment_mode = $loan->repayment_mode ?? 'standard_emi';
+                $nextOpen = DB::table('loan_installments')->where('loan_id', $loan->id)->where('status', '!=', 'paid')->orderBy('installment_no')->first();
+                $loan->current_interest_due = $nextOpen
+                    ? max(0.0, round((float) $nextOpen->interest_due - min((float) $nextOpen->interest_due, max(0.0, (float) $nextOpen->paid_amount - (float) $nextOpen->penalty_due)), 2))
+                    : round(((float) ($loan->outstanding_principal ?? 0)) * ($loan->monthly_interest_rate / 100), 2);
+                $loan->current_penalty_due = $nextOpen
+                    ? max(0.0, round((float) $nextOpen->penalty_due - min((float) $nextOpen->penalty_due, (float) $nextOpen->paid_amount), 2))
+                    : 0.0;
                 return $loan;
             }),
             'installments' => DB::table('loan_installments')->join('loan_applications','loan_applications.id','=','loan_installments.loan_id')
@@ -391,6 +399,7 @@ class MemberController extends Controller
             'loan_category' => 'nullable|in:member_loan,additional_loan',
             'loan_type' => 'required|in:personal,business,emergency',
             'emi_frequency' => 'required|in:daily,weekly,monthly',
+            'repayment_mode' => 'nullable|in:standard_emi,interest_only,flexible_part',
             'amount' => 'required|numeric|min:1000|max:5000000', 'monthly_income' => 'required|numeric|min:1',
             'monthly_interest_rate' => 'nullable|numeric|min:0|max:25',
             'tenure_months' => 'required|integer|min:1|max:120', 'purpose' => 'required|string|max:1000',
@@ -416,6 +425,7 @@ class MemberController extends Controller
             'loan_category' => $category,
             'loan_type' => $data['loan_type'],
             'emi_frequency' => $data['emi_frequency'],
+            'repayment_mode' => $data['repayment_mode'] ?? 'standard_emi',
             'amount' => $data['amount'],
             'monthly_income' => $data['monthly_income'],
             'tenure_months' => $data['tenure_months'],
@@ -458,22 +468,36 @@ class MemberController extends Controller
 
     public function submitLoanRepayment(Request $request, int $id)
     {
-        $data = $request->validate(['amount'=>'required|numeric|min:1','utr'=>'required|string|min:6|max:80']);
+        $data = $request->validate([
+            'amount' => 'required|numeric|min:1',
+            'utr' => 'required|string|min:6|max:80',
+            'payment_type' => 'nullable|in:regular_emi,interest_only,part_payment',
+        ]);
+        $paymentType = $data['payment_type'] ?? 'regular_emi';
         $member = $this->member($request);
         $loan = DB::table('loan_applications')->where('id',$id)->where('member_id',$member->id)
             ->whereIn('status',['approved','disbursed'])->firstOrFail();
         $openDue = (float) DB::table('loan_installments')->where('loan_id',$loan->id)
             ->selectRaw('COALESCE(SUM(principal_due + interest_due + penalty_due - paid_amount),0) due')->value('due');
-        abort_if($openDue <= 0, 409, 'This loan has no outstanding installments.');
-        abort_if((float)$data['amount'] > $openDue + .01, 422, 'Repayment exceeds the outstanding schedule amount.');
+        $todayStr = today()->toDateString();
+        $dueInterestAndPenalty = (float) DB::table('loan_installments')->where('loan_id', $loan->id)
+            ->where('status', '!=', 'paid')
+            ->where(fn($q) => $q->where('due_on', '<=', $todayStr)->orWhereIn('status', ['due', 'overdue', 'partial']))
+            ->selectRaw('COALESCE(SUM(GREATEST(0, interest_due + penalty_due - paid_amount)),0) d')->value('d');
+        $maxAllowed = $paymentType === 'part_payment'
+            ? round((float) ($loan->outstanding_principal ?? 0) + $dueInterestAndPenalty, 2)
+            : $openDue;
+
+        abort_if($maxAllowed <= 0, 409, 'This loan has no outstanding installments or principal.');
+        abort_if((float)$data['amount'] > $maxAllowed + .01, 422, 'Repayment exceeds the eligible payable amount (₹' . number_format($maxAllowed, 2) . ').');
         abort_if(DB::table('loan_repayments')->where('utr',$data['utr'])->whereIn('status',['submitted','accepted'])->exists(),422,'This UTR is already in use.');
         $repaymentId = DB::table('loan_repayments')->insertGetId([
             'reference'=>'LR'.now()->format('ymd').str_pad((string)random_int(1,999999),6,'0',STR_PAD_LEFT),
-            'loan_id'=>$loan->id,'amount'=>$data['amount'],'utr'=>$data['utr'],'status'=>'submitted',
+            'loan_id'=>$loan->id,'amount'=>$data['amount'],'payment_type'=>$paymentType,'utr'=>$data['utr'],'status'=>'submitted',
             'submitted_by'=>$request->user()->id,'submitted_at'=>now(),'created_at'=>now(),'updated_at'=>now(),
         ]);
         $this->audit($request,'loan.repayment_submitted','loan_repayment',$repaymentId,$data);
-        return response()->json(['message'=>'Repayment submitted for staff verification','id'=>$repaymentId],201);
+        return response()->json(['message'=>'Repayment submitted for staff verification','id'=>$repaymentId,'payment_type'=>$paymentType],201);
     }
 
     public function markNotificationRead(Request $request, int $id)

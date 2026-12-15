@@ -3331,7 +3331,7 @@
                     </label>
                 </div>
 
-                <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px;">
+                <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px;">
                     <div>
                         <label style="font-size: 12px; font-weight: 700; color: #334155; display: block; margin-bottom: 6px;">Loan Type <span style="color:#dc2626">*</span></label>
                         <select name="loan_type" id="loan-apply-type" onchange="onLoanTypeChange()" required style="width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; background: white;">
@@ -3356,6 +3356,15 @@
                         <select name="interest_method" style="width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; background: white; font-weight: 700;">
                             <option value="simple" @selected(old('interest_method','simple')==='simple')>Simple Interest</option>
                             <option value="compound" @selected(old('interest_method')==='compound')>Compound Interest</option>
+                        </select>
+                    </div>
+
+                    <div>
+                        <label style="font-size: 12px; font-weight: 700; color: #0284c7; display: block; margin-bottom: 6px;">Repayment Structure <span style="color:#dc2626">*</span></label>
+                        <select name="repayment_mode" id="loan-apply-repayment-mode" onchange="updateLoanEmiPreview()" style="width: 100%; padding: 10px 12px; border: 1.5px solid #0284c7; border-radius: 6px; font-size: 13px; background: white; font-weight: 700; color: #0f172a;">
+                            <option value="standard_emi" @selected(old('repayment_mode','standard_emi')==='standard_emi')>Standard Fixed EMI (P + I)</option>
+                            <option value="interest_only" @selected(old('repayment_mode')==='interest_only')>Interest-Only + Bullet Principal</option>
+                            <option value="flexible_part" @selected(old('repayment_mode')==='flexible_part')>Flexible Part-Payment / Interest-Only</option>
                         </select>
                     </div>
                 </div>
@@ -3560,7 +3569,7 @@
                     </select>
                 </div>
 
-                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px;">
+                <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; margin-bottom: 16px;">
                     <div>
                         <label style="font-size: 12px; font-weight: 700; color: #334155; display: block; margin-bottom: 6px;">Loan Type</label>
                         <select name="loan_type" style="width: 100%; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; background: white;">
@@ -3575,6 +3584,14 @@
                             <option value="monthly">Monthly</option>
                             <option value="weekly">Weekly</option>
                             <option value="daily">Daily</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label style="font-size: 12px; font-weight: 700; color: #0284c7; display: block; margin-bottom: 6px;">Repayment Mode</label>
+                        <select name="repayment_mode" style="width: 100%; padding: 9px 12px; border: 1.5px solid #0284c7; border-radius: 6px; font-size: 13px; background: white; font-weight: 700;">
+                            <option value="standard_emi">Standard Fixed EMI</option>
+                            <option value="interest_only">Interest-Only + Bullet</option>
+                            <option value="flexible_part">Flexible Part-Payment</option>
                         </select>
                     </div>
                 </div>
@@ -3741,6 +3758,7 @@
                     <td>
                         <span class="badge" style="{{ $catBadgeStyle }} font-weight:800;font-size:10px;margin-bottom:4px;display:inline-block;">{{ $catText }}</span><br>
                         <b>{{ucfirst($l->loan_type)}}</b> ({{ucfirst($l->emi_frequency)}})<br>
+                        <small class="badge" style="background:#e0f2fe;color:#0369a1;font-size:10px;font-weight:700;">{{ \App\Services\LoanSchedule::repaymentModeLabel($l->repayment_mode ?? 'standard_emi') }}</small><br>
                         <small class="muted">Tenure: {{$l->tenure_months}} mos · {{ ucfirst($l->interest_method ?? 'simple') }}</small><br>
                         <span style="font-size:12px">{{$l->purpose}}</span>
                     </td>
@@ -3815,6 +3833,11 @@
                                         <option value="simple" @selected(($l->interest_method ?? 'simple') === 'simple')>Simple</option>
                                         <option value="compound" @selected(($l->interest_method ?? '') === 'compound')>Compound</option>
                                     </select>
+                                    <select name="repayment_mode" style="font-size:11px;padding:4px" title="Repayment Structure">
+                                        <option value="standard_emi" @selected(($l->repayment_mode ?? 'standard_emi') === 'standard_emi')>Standard EMI</option>
+                                        <option value="interest_only" @selected(($l->repayment_mode ?? '') === 'interest_only')>Interest-Only</option>
+                                        <option value="flexible_part" @selected(($l->repayment_mode ?? '') === 'flexible_part')>Flexible Part-Pay</option>
+                                    </select>
                                 </div>
                                 <button class="button success" style="padding:5px 8px;font-size:11px">Approve Loan</button>
                             </form>
@@ -3847,8 +3870,8 @@
 
                         @if($can('loan.approve') && !in_array($l->status, ['closed', 'rejected'], true))
                         <details style="margin-top:6px;">
-                            <summary style="cursor:pointer;font-size:11px;font-weight:700;color:#0284c7;user-select:none;">✏️ Edit Rate (% p.m.)</summary>
-                            <form method="post" action="/admin/loans/{{$l->id}}/interest" style="display:grid;gap:5px;margin-top:5px;padding:7px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:6px;" onsubmit="return confirm('Update Loan {{$l->application_no}} rate and recalculate remaining unpaid EMIs?');">@csrf
+                            <summary style="cursor:pointer;font-size:11px;font-weight:700;color:#0284c7;user-select:none;">✏️ Edit Rate / Mode (% p.m.)</summary>
+                            <form method="post" action="/admin/loans/{{$l->id}}/interest" style="display:grid;gap:5px;margin-top:5px;padding:7px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:6px;" onsubmit="return confirm('Update Loan {{$l->application_no}} terms and recalculate remaining unpaid EMIs?');">@csrf
                                 <div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
                                     <input name="monthly_interest_rate" type="number" step="0.01" min="0" max="25" value="{{ number_format(\App\Services\LoanSchedule::effectiveMonthlyRate($l), 2, '.', '') }}" style="width:70px;font-size:11px;padding:4px;border:1px solid #0284c7;border-radius:4px;font-weight:700;" title="New Rate (% p.m.)" required>
                                     <select name="interest_method" style="font-size:11px;padding:4px;border:1px solid #cbd5e1;border-radius:4px;">
@@ -3856,8 +3879,13 @@
                                         <option value="compound" @selected(($l->interest_method ?? '') === 'compound')>Compound</option>
                                     </select>
                                 </div>
+                                <select name="repayment_mode" style="font-size:11px;padding:4px;border:1px solid #0284c7;border-radius:4px;font-weight:700;" title="Switch Loan Repayment Structure">
+                                    <option value="standard_emi" @selected(($l->repayment_mode ?? 'standard_emi') === 'standard_emi')>Standard Fixed EMI</option>
+                                    <option value="interest_only" @selected(($l->repayment_mode ?? '') === 'interest_only')>Interest-Only + Bullet Principal</option>
+                                    <option value="flexible_part" @selected(($l->repayment_mode ?? '') === 'flexible_part')>Flexible Part-Payment / Interest-Only</option>
+                                </select>
                                 <input name="reason" type="text" placeholder="Revision reason (optional)" style="font-size:11px;padding:4px;border:1px solid #cbd5e1;border-radius:4px;width:100%;">
-                                <button class="button" style="padding:4px 8px;font-size:11px;background:#0284c7;color:white;border:none;">Save Rate &amp; Recalc EMIs</button>
+                                <button class="button" style="padding:4px 8px;font-size:11px;background:#0284c7;color:white;border:none;">Save Terms &amp; Recalc EMIs</button>
                             </form>
                         </details>
                         @endif
@@ -3942,19 +3970,35 @@
                     <select id="emi-loan-select" onchange="onEmiLoanChange()" required style="width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; background: white;">
                         <option value="">Select active loan...</option>
                         @foreach($loans->where('status', 'disbursed') as $dl)
-                        <option value="{{$dl->id}}" data-member="{{$dl->name}} ({{$dl->member_no}})" data-outstanding="{{$dl->outstanding_principal}}">
-                            {{$dl->application_no}} — {{$dl->name}} ({{$dl->member_no}}) · Outstanding Principal: &#8377;{{number_format($dl->outstanding_principal, 2)}}
+                        <option value="{{$dl->id}}"
+                            data-member="{{$dl->name}} ({{$dl->member_no}})"
+                            data-outstanding="{{ number_format((float)($dl->outstanding_principal ?? 0), 2, '.', '') }}"
+                            data-mode="{{ $dl->repayment_mode ?? 'standard_emi' }}"
+                            data-mode-label="{{ \App\Services\LoanSchedule::repaymentModeLabel($dl->repayment_mode ?? 'standard_emi') }}"
+                            data-rate="{{ number_format(\App\Services\LoanSchedule::effectiveMonthlyRate($dl), 2, '.', '') }}"
+                            data-next-interest="{{ number_format((float)($dl->next_interest_due ?? 0), 2, '.', '') }}"
+                            data-next-penalty="{{ number_format((float)($dl->next_penalty_due ?? 0), 2, '.', '') }}"
+                            data-next-total="{{ number_format((float)($dl->next_total_due ?? 0), 2, '.', '') }}">
+                            {{$dl->application_no}} — {{$dl->name}} ({{$dl->member_no}}) · {{ \App\Services\LoanSchedule::repaymentModeLabel($dl->repayment_mode ?? 'standard_emi') }} · Principal: &#8377;{{number_format($dl->outstanding_principal, 2)}}
                         </option>
                         @endforeach
                     </select>
                 </div>
 
-                <div id="emi-loan-info-bar" style="font-size:13px;margin:10px 0 16px;display:none;color:#0284c7;font-weight:700;background:#f0f9ff;padding:10px 14px;border-radius:6px;border:1px solid #bae6fd;"></div>
+                <div id="emi-loan-info-bar" style="font-size:12.5px;margin:10px 0 14px;display:none;color:#0369a1;font-weight:700;background:#f0f9ff;padding:10px 14px;border-radius:6px;border:1px solid #bae6fd;"></div>
 
-                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 16px;">
+                <div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 14px; margin-bottom: 14px;">
+                    <div>
+                        <label style="font-size: 12px; font-weight: 700; color: #0284c7; display: block; margin-bottom: 6px;">Collection Type <span style="color:#dc2626">*</span></label>
+                        <select name="payment_type" id="emi-payment-type" onchange="onEmiPaymentTypeChange()" style="width: 100%; padding: 9px 12px; border: 1.5px solid #0284c7; border-radius: 6px; font-size: 13px; background: white; font-weight: 700;">
+                            <option value="regular_emi">Regular EMI (Auto Waterfall)</option>
+                            <option value="interest_only">Only Interest Payment</option>
+                            <option value="part_payment">Part Payment (Reduce Principal &amp; Lower EMIs)</option>
+                        </select>
+                    </div>
                     <div>
                         <label style="font-size: 12px; font-weight: 700; color: #334155; display: block; margin-bottom: 6px;">Collection Amount (&#8377;) <span style="color:#dc2626">*</span></label>
-                        <input name="amount" id="emi-collect-amount" type="number" min="1" step=".01" placeholder="Enter collection amount" required style="width: 100%; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; font-weight: 700;">
+                        <input name="amount" id="emi-collect-amount" type="number" min="1" step=".01" oninput="updateEmiSplitPreview()" placeholder="Enter collection amount" required style="width: 100%; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; font-weight: 700;">
                     </div>
                     <div>
                         <label style="font-size: 12px; font-weight: 700; color: #334155; display: block; margin-bottom: 6px;">Payment Mode <span style="color:#dc2626">*</span></label>
@@ -3965,6 +4009,8 @@
                         </select>
                     </div>
                 </div>
+
+                <div id="emi-payment-split-hint" style="display:none;font-size:12px;padding:9px 12px;border-radius:6px;margin-bottom:16px;background:#ecfdf5;border:1px solid #a7f3d0;color:#065f46;font-weight:700;"></div>
 
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 20px;">
                     <div>
@@ -4091,7 +4137,7 @@
                 @forelse($repayments as $repayment)
                 <tr>
                     <td><b>{{$repayment->name}}</b><br><small class="muted">{{$repayment->application_no}}</small></td>
-                    <td>{{$repayment->reference}}</td>
+                    <td>{{$repayment->reference}}<br><small class="badge" style="background:#e0f2fe;color:#0369a1;font-size:10px;">{{ \App\Services\LoanSchedule::paymentTypeLabel($repayment->payment_type ?? 'regular_emi') }}</small></td>
                     <td><b>&#8377;{{number_format($repayment->amount,2)}}</b></td>
                     <td>{{$repayment->utr ?: 'Counter / Cash'}}</td>
                     <td><span class="badge {{$repayment->status}}">{{ucfirst($repayment->status)}}</span></td>
@@ -4228,6 +4274,7 @@
             const pmRate = parseFloat(document.getElementById('loan-detail-rate')?.value || '0');
             const tenureMonths = parseInt(document.getElementById('loan-apply-tenure')?.value || '12', 10);
             const freq = document.getElementById('loan-apply-freq')?.value || 'monthly';
+            const mode = document.getElementById('loan-apply-repayment-mode')?.value || 'standard_emi';
             const bar = document.getElementById('loan-emi-preview-bar');
             if (!bar) return;
             if (!amt || amt < 1000 || tenureMonths <= 0 || isNaN(pmRate)) {
@@ -4236,10 +4283,127 @@
             }
             const periods = freq === 'daily' ? tenureMonths * 30 : (freq === 'weekly' ? Math.ceil(tenureMonths * 4.345) : tenureMonths);
             const pRate = freq === 'daily' ? (pmRate / 100) / 30 : (freq === 'weekly' ? (pmRate / 100) / 4.345 : (pmRate / 100));
-            const emi = pRate > 0 ? (amt * pRate * Math.pow(1 + pRate, periods)) / (Math.pow(1 + pRate, periods) - 1) : (amt / periods);
-            const firstMonthInterest = amt * (pmRate / 100);
+            const periodicInterest = amt * pRate;
             bar.style.display = 'block';
-            bar.innerHTML = '📊 Per-Month Calculation Preview: <b>' + pmRate.toFixed(2) + '% p.m.</b> · Month-1 Interest: <b>&#8377;' + firstMonthInterest.toFixed(2) + '</b> · Estimated ' + freq.toUpperCase() + ' EMI (' + periods + ' inst): <b>&#8377;' + emi.toFixed(2) + '</b>';
+            if (mode === 'interest_only' || mode === 'flexible_part') {
+                const modeTitle = mode === 'interest_only' ? 'Interest-Only Periodic Due' : 'Flexible Part-Payment Min. Interest';
+                bar.innerHTML = '📊 <b>' + modeTitle + '</b> (' + pmRate.toFixed(2) + '% p.m.): <b>&#8377;' + periodicInterest.toFixed(2) + '/' + freq + '</b> (' + periods + ' periods) · Principal <b>&#8377;' + amt.toFixed(2) + '</b> payable anytime via Part Payment or final period.';
+            } else {
+                const emi = pRate > 0 ? (amt * pRate * Math.pow(1 + pRate, periods)) / (Math.pow(1 + pRate, periods) - 1) : (amt / periods);
+                const firstMonthInterest = amt * (pmRate / 100);
+                bar.innerHTML = '📊 Per-Month Calculation Preview: <b>' + pmRate.toFixed(2) + '% p.m.</b> · Month-1 Interest: <b>&#8377;' + firstMonthInterest.toFixed(2) + '</b> · Estimated ' + freq.toUpperCase() + ' EMI (' + periods + ' inst): <b>&#8377;' + emi.toFixed(2) + '</b>';
+            }
+        }
+
+        function onEmiLoanChange() {
+            const sel = document.getElementById('emi-loan-select');
+            const bar = document.getElementById('emi-loan-info-bar');
+            const typeSel = document.getElementById('emi-payment-type');
+            const amtInput = document.getElementById('emi-collect-amount');
+            if (!sel || !bar) return;
+            const opt = sel.options[sel.selectedIndex];
+            if (!opt || !opt.value) {
+                bar.style.display = 'none';
+                const splitHint = document.getElementById('emi-payment-split-hint');
+                if (splitHint) splitHint.style.display = 'none';
+                return;
+            }
+            const out = parseFloat(opt.dataset.outstanding || '0');
+            const nextInt = parseFloat(opt.dataset.nextInterest || '0');
+            const nextPen = parseFloat(opt.dataset.nextPenalty || '0');
+            const nextTot = parseFloat(opt.dataset.nextTotal || '0');
+            const mode = opt.dataset.mode || 'standard_emi';
+            const modeLabel = opt.dataset.modeLabel || 'Standard Fixed EMI';
+            const rate = opt.dataset.rate || '0.00';
+
+            bar.style.display = 'block';
+            bar.innerHTML = '📌 <b>' + (opt.dataset.member || '') + '</b> · Mode: <b>' + modeLabel + '</b> (' + rate + '% p.m.) · Outstanding Principal: <b>&#8377;' + out.toLocaleString('en-IN', {minimumFractionDigits: 2}) + '</b> · Current Interest Due: <b>&#8377;' + nextInt.toFixed(2) + '</b>' + (nextPen > 0 ? (' · Penalty: <b>&#8377;' + nextPen.toFixed(2) + '</b>') : '');
+
+            if (typeSel) {
+                if (mode === 'interest_only') {
+                    typeSel.value = 'interest_only';
+                } else if (mode === 'flexible_part') {
+                    typeSel.value = 'part_payment';
+                } else {
+                    typeSel.value = 'regular_emi';
+                }
+            }
+            if (amtInput) {
+                if (typeSel && typeSel.value === 'interest_only') {
+                    amtInput.value = (nextInt + nextPen).toFixed(2);
+                } else if (nextTot > 0) {
+                    amtInput.value = nextTot.toFixed(2);
+                }
+            }
+            updateEmiSplitPreview();
+        }
+
+        function onEmiPaymentTypeChange() {
+            const sel = document.getElementById('emi-loan-select');
+            const typeSel = document.getElementById('emi-payment-type');
+            const amtInput = document.getElementById('emi-collect-amount');
+            const opt = sel?.options[sel.selectedIndex];
+            if (opt && opt.value && typeSel && amtInput) {
+                const nextInt = parseFloat(opt.dataset.nextInterest || '0');
+                const nextPen = parseFloat(opt.dataset.nextPenalty || '0');
+                const nextTot = parseFloat(opt.dataset.nextTotal || '0');
+                if (typeSel.value === 'interest_only') {
+                    amtInput.value = (nextInt + nextPen).toFixed(2);
+                } else if (typeSel.value === 'regular_emi' && nextTot > 0) {
+                    amtInput.value = nextTot.toFixed(2);
+                }
+            }
+            updateEmiSplitPreview();
+        }
+
+        function updateEmiSplitPreview() {
+            const sel = document.getElementById('emi-loan-select');
+            const typeSel = document.getElementById('emi-payment-type');
+            const amtInput = document.getElementById('emi-collect-amount');
+            const hint = document.getElementById('emi-payment-split-hint');
+            const opt = sel?.options[sel.selectedIndex];
+            if (!hint || !opt || !opt.value || !typeSel || !amtInput) {
+                if (hint) hint.style.display = 'none';
+                return;
+            }
+            const amount = parseFloat(amtInput.value || '0');
+            if (!amount || amount <= 0) {
+                hint.style.display = 'none';
+                return;
+            }
+            const out = parseFloat(opt.dataset.outstanding || '0');
+            const nextInt = parseFloat(opt.dataset.nextInterest || '0');
+            const nextPen = parseFloat(opt.dataset.nextPenalty || '0');
+            const pType = typeSel.value;
+            hint.style.display = 'block';
+
+            if (pType === 'interest_only') {
+                const penPaid = Math.min(amount, nextPen);
+                const intPaid = Math.max(0, amount - penPaid);
+                hint.style.background = '#eff6ff';
+                hint.style.borderColor = '#bfdbfe';
+                hint.style.color = '#1e40af';
+                hint.innerHTML = '💡 <b>Only Interest Payment:</b> Penalty &#8377;' + penPaid.toFixed(2) + ' + Interest &#8377;' + intPaid.toFixed(2) + ' · Principal Reduction: <b>&#8377;0.00</b> · Outstanding remains <b>&#8377;' + out.toFixed(2) + '</b>';
+            } else if (pType === 'part_payment') {
+                const penPaid = Math.min(amount, nextPen);
+                const remAfterPen = Math.max(0, amount - penPaid);
+                const intPaid = Math.min(remAfterPen, nextInt);
+                const prinPaid = Math.min(out, Math.max(0, remAfterPen - intPaid));
+                const newOut = Math.max(0, out - prinPaid);
+                hint.style.background = '#ecfdf5';
+                hint.style.borderColor = '#a7f3d0';
+                hint.style.color = '#065f46';
+                hint.innerHTML = '💡 <b>Part Payment Allocation:</b> Due Penalty/Interest &#8377;' + (penPaid + intPaid).toFixed(2) + ' + Principal Reduction <b>&#8377;' + prinPaid.toFixed(2) + '</b> → New Principal: <b>&#8377;' + newOut.toFixed(2) + '</b> (remaining EMIs recalculate automatically).';
+            } else {
+                const penPaid = Math.min(amount, nextPen);
+                const remAfterPen = Math.max(0, amount - penPaid);
+                const intPaid = Math.min(remAfterPen, nextInt);
+                const prinPaid = Math.max(0, remAfterPen - intPaid);
+                hint.style.background = '#f8fafc';
+                hint.style.borderColor = '#cbd5e1';
+                hint.style.color = '#334155';
+                hint.innerHTML = '💡 <b>Regular EMI Waterfall:</b> Penalty &#8377;' + penPaid.toFixed(2) + ' → Interest &#8377;' + intPaid.toFixed(2) + ' → Principal ~&#8377;' + prinPaid.toFixed(2);
+            }
         }
 
         function onLoanTypeChange() {

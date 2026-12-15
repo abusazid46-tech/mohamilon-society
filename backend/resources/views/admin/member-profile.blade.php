@@ -572,7 +572,7 @@
                             @foreach($loans as $loan)
                             <tr>
                                 <td><b>{{ $loan->application_no }}</b></td>
-                                <td>{{ ucwords($loan->loan_type) }}</td>
+                                <td>{{ ucwords($loan->loan_type) }}<br><small class="badge" style="background:#e0f2fe;color:#0369a1;font-size:10px;">{{ \App\Services\LoanSchedule::repaymentModeLabel($loan->repayment_mode ?? 'standard_emi') }}</small></td>
                                 <td>₹{{ number_format($loan->sanctioned_amount ?: $loan->amount, 2) }}</td>
                                 <td><b>{{ number_format(\App\Services\LoanSchedule::effectiveMonthlyRate($loan), 2) }}% p.m.</b><br><small class="text-muted">{{ ucfirst($loan->interest_method ?? 'simple') }}</small></td>
                                 <td>{{ $loan->tenure_months }} Mos</td>
@@ -585,15 +585,20 @@
                                         <a href="/admin/loans/{{ $loan->id }}/print" target="_blank" class="button secondary" style="font-size:11px;padding:3px 7px;text-decoration:none;text-align:center;">📄 Loan Doc</a>
                                         @if((in_array('loan.approve', $permissions ?? [], true) || auth()->user()?->role === 'super_admin') && !in_array($loan->status, ['closed', 'rejected'], true))
                                         <details>
-                                            <summary style="cursor:pointer;font-size:11px;font-weight:700;color:#0284c7;">✏️ Edit Rate (% p.m.)</summary>
-                                            <form method="post" action="/admin/loans/{{ $loan->id }}/interest" style="display:grid;gap:4px;margin-top:4px;padding:6px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:6px;" onsubmit="return confirm('Update {{ $loan->application_no }} rate and recalculate unpaid EMIs?');">@csrf
+                                            <summary style="cursor:pointer;font-size:11px;font-weight:700;color:#0284c7;">✏️ Edit Rate / Mode</summary>
+                                            <form method="post" action="/admin/loans/{{ $loan->id }}/interest" style="display:grid;gap:4px;margin-top:4px;padding:6px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:6px;" onsubmit="return confirm('Update {{ $loan->application_no }} terms and recalculate unpaid EMIs?');">@csrf
                                                 <input name="monthly_interest_rate" type="number" step="0.01" min="0" max="25" value="{{ number_format(\App\Services\LoanSchedule::effectiveMonthlyRate($loan), 2, '.', '') }}" style="width:75px;padding:3px 6px;font-size:11px;border:1px solid #0284c7;border-radius:4px;font-weight:700;" required>
                                                 <select name="interest_method" style="font-size:11px;padding:3px;border:1px solid #cbd5e1;border-radius:4px;">
                                                     <option value="simple" @selected(($loan->interest_method ?? 'simple') === 'simple')>Simple</option>
                                                     <option value="compound" @selected(($loan->interest_method ?? '') === 'compound')>Compound</option>
                                                 </select>
+                                                <select name="repayment_mode" style="font-size:11px;padding:3px;border:1px solid #0284c7;border-radius:4px;font-weight:700;">
+                                                    <option value="standard_emi" @selected(($loan->repayment_mode ?? 'standard_emi') === 'standard_emi')>Standard EMI</option>
+                                                    <option value="interest_only" @selected(($loan->repayment_mode ?? '') === 'interest_only')>Interest-Only</option>
+                                                    <option value="flexible_part" @selected(($loan->repayment_mode ?? '') === 'flexible_part')>Flexible Part-Pay</option>
+                                                </select>
                                                 <input name="reason" type="text" placeholder="Revision reason" style="font-size:11px;padding:3px 6px;border:1px solid #cbd5e1;border-radius:4px;">
-                                                <button class="button" style="padding:3px 7px;font-size:11px;background:#0284c7;color:white;border:none;cursor:pointer;">Save Rate</button>
+                                                <button class="button" style="padding:3px 7px;font-size:11px;background:#0284c7;color:white;border:none;cursor:pointer;">Save Terms</button>
                                             </form>
                                         </details>
                                         @endif
