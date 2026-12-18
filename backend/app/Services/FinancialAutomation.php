@@ -226,6 +226,7 @@ final class FinancialAutomation
                 ->where('description', 'not like', 'Auto Compound Interest%')
                 ->where('description', 'not like', 'Simple Interest (%')
                 ->where('description', 'not like', 'Compound Interest (%')
+                ->where('description', 'not like', 'Loan Disbursement%')
                 ->select('account_id', 'amount', 'posted_at')
                 ->orderBy('posted_at')
                 ->orderBy('id')

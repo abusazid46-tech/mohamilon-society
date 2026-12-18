@@ -401,24 +401,8 @@ final class TransactionManager
                 DB::table('bank_accounts')->where('id', $bankAccountId)->decrement('current_balance', $disbursedAmount, ['updated_at' => now()]);
             }
 
-            // Member Statement / Ledger Entry (if member has an active account)
-            if ($loan->member_id) {
-                $memberAccount = DB::table('accounts')->where('member_id', $loan->member_id)->where('status', 'active')->first();
-                if ($memberAccount) {
-                    DB::table('ledger_entries')->insert([
-                        'reference' => SequenceService::nextTransactionRef(),
-                        'account_id' => $memberAccount->id,
-                        'direction' => 'credit',
-                        'amount' => $disbursedAmount,
-                        'description' => "Loan Disbursement: {$loan->application_no} ({$paymentMode})",
-                        'status' => 'posted',
-                        'created_by' => $staffId,
-                        'posted_at' => now(),
-                        'created_at' => now(),
-                        'updated_at' => now(),
-                    ]);
-                }
-            }
+            // Note: Loan disbursement cash/bank outflow and receipt are recorded via FinanceLedger::cash & ReceiptService below.
+            // Do NOT credit a member's Savings/RD/FD ledger_entries here, which would cause balance-vs-passbook mismatches.
 
             // 4. Generate Disbursement Receipt
             $receipt = ReceiptService::generate(
