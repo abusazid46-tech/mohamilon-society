@@ -805,30 +805,44 @@ class AdminController extends Controller
         ]);
         $old = DB::table('accounts')->join('schemes', 'schemes.id', '=', 'accounts.scheme_id')
             ->where('accounts.id', $id)
-            ->select('accounts.*', 'schemes.type as scheme_type', 'schemes.annual_rate as scheme_rate', 'schemes.term_months')
+            ->select('accounts.*', 'schemes.type as scheme_type', 'schemes.annual_rate as scheme_rate', 'schemes.term_months', 'schemes.deposit_frequency')
             ->firstOrFail();
 
         $method = $data['interest_method'] ?? ($old->interest_method ?? 'simple');
-        $rate = array_key_exists('custom_interest_rate', $data) && $data['custom_interest_rate'] !== null && $data['custom_interest_rate'] !== ''
+        $hasCustomRate = array_key_exists('custom_interest_rate', $data) && $data['custom_interest_rate'] !== null && $data['custom_interest_rate'] !== '';
+        $rate = $hasCustomRate
             ? (float) $data['custom_interest_rate']
             : (float) $old->scheme_rate;
 
         $updates = [
-            'custom_interest_rate' => $data['custom_interest_rate'] ?? $old->custom_interest_rate,
+            'custom_interest_rate' => $hasCustomRate ? round((float) $data['custom_interest_rate'], 3) : null,
             'interest_method' => $method,
             'updated_at' => now(),
         ];
 
-        // Recalculate maturity amount if FD and tenure exists
-        if ($old->scheme_type === 'fd' && (float) $old->principal > 0 && $old->opened_on && $old->matures_on) {
-            $months = max(1, (int) round(Carbon::parse($old->opened_on)->diffInDays(Carbon::parse($old->matures_on)) / 30.4375));
-            $calc = DepositCalculator::calculateFd((float) $old->principal, $rate, $months, $old->opened_on, $method);
-            $updates['maturity_amount'] = $calc['maturity_amount'];
+        $schemeObj = (object) [
+            'type' => $old->scheme_type,
+            'term_months' => $old->term_months,
+            'deposit_frequency' => $old->deposit_frequency ?? 'monthly',
+        ];
+        $newMaturity = DepositCalculator::recalculateAccountMaturity(
+            $id,
+            $schemeObj,
+            $rate,
+            $method,
+            (float) $old->principal,
+            (float) $old->monthly_commitment,
+            $old->opened_on,
+            $old->matures_on
+        );
+        if ($newMaturity !== null) {
+            $updates['maturity_amount'] = $newMaturity;
         }
 
         DB::table('accounts')->where('id', $id)->update($updates);
         $this->audit($request, 'account.interest_updated', 'account', $id, $old, $updates);
-        return back()->with('ok', 'Account interest rate (' . $rate . '%) and method (' . ucfirst($method) . ') updated');
+        $matMsg = $newMaturity !== null ? ' · Revised Maturity: ₹' . number_format($newMaturity, 2) : '';
+        return back()->with('ok', 'Account interest rate (' . $rate . '%) and method (' . ucfirst($method) . ') updated' . $matMsg);
     }
 
     /**
@@ -900,29 +914,26 @@ class AdminController extends Controller
             : $old->maturity_amount;
 
         $shouldRecalc = $request->boolean('recalculate_maturity');
-        if ($shouldRecalc && $openedOn && $maturesOn) {
-            $start = Carbon::parse($openedOn);
-            $end = Carbon::parse($maturesOn);
-            if ($isFd && $principal > 0) {
-                $months = max(1, (int) round($start->diffInDays($end) / 30.4375));
-                $calc = DepositCalculator::calculateFd($principal, $effectiveRate, $months, $openedOn, $method);
-                $maturityAmount = $calc['maturity_amount'];
-            } elseif ($isRd && $monthlyCommitment > 0) {
-                $isDaily = ($targetScheme->deposit_frequency ?? '') === 'daily';
-                $installmentCount = $isDaily
-                    ? max(1, $start->diffInDays($end))
-                    : max(1, (int) round($start->diffInDays($end) / 30.4375));
-                $summary = DepositCalculator::calculateRdSummary(
-                    $monthlyCommitment,
-                    $installmentCount,
-                    $effectiveRate,
-                    $targetScheme->deposit_frequency ?? 'monthly',
-                    $method
-                );
-                $maturityAmount = $summary['maturity_amount'];
-                // Keep principal consistent with commitment * installments if admin left principal at old value or wants full RD sync
-                if ((float) $old->principal === (float) $principal && (float) $old->monthly_commitment !== $monthlyCommitment) {
-                    $principal = $summary['total_principal'];
+        if ($shouldRecalc) {
+            $recalcMat = DepositCalculator::recalculateAccountMaturity(
+                $id,
+                $targetScheme,
+                $effectiveRate,
+                $method,
+                $principal,
+                $monthlyCommitment,
+                $openedOn,
+                $maturesOn
+            );
+            if ($recalcMat !== null) {
+                $maturityAmount = $recalcMat;
+                if ($isRd && $monthlyCommitment > 0 && (float) $old->principal === (float) $principal && (float) $old->monthly_commitment !== $monthlyCommitment) {
+                    $schedCount = (int) DB::table('rd_installments')->where('account_id', $id)->count();
+                    $monthsFallback = (!empty($openedOn) && !empty($maturesOn))
+                        ? max(1, (int) round(Carbon::parse($openedOn)->diffInDays(Carbon::parse($maturesOn)) / 30.4375))
+                        : max(1, (int) ($targetScheme->term_months ?: 12));
+                    $nPeriods = $schedCount > 0 ? $schedCount : $monthsFallback;
+                    $principal = round($monthlyCommitment * $nPeriods, 2);
                 }
             }
         }
@@ -991,11 +1002,40 @@ class AdminController extends Controller
         ]);
 
         if (!empty($data['apply_to_accounts'])) {
-            $accUpdates = ['interest_method' => $data['interest_method'], 'updated_at' => now()];
-            if (isset($data['default_interest_rate']) && $data['default_interest_rate'] !== null && $data['default_interest_rate'] !== '') {
-                $accUpdates['custom_interest_rate'] = (float) $data['default_interest_rate'];
+            $hasDefaultRate = isset($data['default_interest_rate']) && $data['default_interest_rate'] !== null && $data['default_interest_rate'] !== '';
+            $memberAccounts = DB::table('accounts')->join('schemes', 'schemes.id', '=', 'accounts.scheme_id')
+                ->where('accounts.member_id', $id)
+                ->where('accounts.status', 'active')
+                ->select('accounts.*', 'schemes.type as scheme_type', 'schemes.annual_rate as scheme_rate', 'schemes.term_months', 'schemes.deposit_frequency')
+                ->get();
+            foreach ($memberAccounts as $acc) {
+                $accUpdates = ['interest_method' => $data['interest_method'], 'updated_at' => now()];
+                if ($hasDefaultRate) {
+                    $accUpdates['custom_interest_rate'] = round((float) $data['default_interest_rate'], 3);
+                    $effRate = (float) $data['default_interest_rate'];
+                } else {
+                    $effRate = (float) ($acc->custom_interest_rate ?? $acc->scheme_rate);
+                }
+                $schemeObj = (object) [
+                    'type' => $acc->scheme_type,
+                    'term_months' => $acc->term_months,
+                    'deposit_frequency' => $acc->deposit_frequency ?? 'monthly',
+                ];
+                $newMat = DepositCalculator::recalculateAccountMaturity(
+                    (int) $acc->id,
+                    $schemeObj,
+                    $effRate,
+                    $data['interest_method'],
+                    (float) $acc->principal,
+                    (float) $acc->monthly_commitment,
+                    $acc->opened_on,
+                    $acc->matures_on
+                );
+                if ($newMat !== null) {
+                    $accUpdates['maturity_amount'] = $newMat;
+                }
+                DB::table('accounts')->where('id', $acc->id)->update($accUpdates);
             }
-            DB::table('accounts')->where('member_id', $id)->where('status', 'active')->update($accUpdates);
         }
 
         $this->audit($request, 'member.interest_updated', 'member', $id, $member, $data);

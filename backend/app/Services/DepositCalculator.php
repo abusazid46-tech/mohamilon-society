@@ -218,4 +218,64 @@ final class DepositCalculator
             'interest_method' => $method,
         ];
     }
+
+    /**
+     * Recalculates projected maturity_amount for an existing FD or RD account whenever rate, method, principal, commitment, or dates change.
+     */
+    public static function recalculateAccountMaturity(
+        int $accountId,
+        object $scheme,
+        float $rate,
+        string $method = 'simple',
+        ?float $principal = null,
+        ?float $monthlyCommitment = null,
+        ?string $openedOn = null,
+        ?string $maturesOn = null
+    ): ?float {
+        $type = strtolower((string) ($scheme->type ?? ''));
+        if (!in_array($type, ['fd', 'rd'], true)) {
+            return null;
+        }
+
+        $p = max(0.0, (float) ($principal ?? 0));
+        $comm = max(0.0, (float) ($monthlyCommitment ?? 0));
+        $startStr = !empty($openedOn) ? Carbon::parse($openedOn)->toDateString() : today()->toDateString();
+        $months = (!empty($openedOn) && !empty($maturesOn))
+            ? max(1, (int) round(Carbon::parse($openedOn)->diffInDays(Carbon::parse($maturesOn)) / 30.4375))
+            : max(1, (int) ($scheme->term_months ?: 12));
+
+        if ($type === 'fd') {
+            if ($p <= 0) {
+                return null;
+            }
+            $calc = self::calculateFd($p, $rate, $months, $startStr, $method);
+            return $calc['maturity_amount'];
+        }
+
+        // RD account: handle both scheduled (#fd-rd) and legacy monthly-style (#accounts) RD accounts cleanly
+        $schedCount = (int) DB::table('rd_installments')->where('account_id', $accountId)->count();
+        $installment = $comm > 0 ? $comm : $p;
+        if ($installment <= 0) {
+            return null;
+        }
+
+        $schemeFreq = strtolower((string) ($scheme->deposit_frequency ?? 'monthly'));
+        if ($schedCount > 0) {
+            $freq = ($schedCount > ($months * 2) || ($schemeFreq === 'daily' && $schedCount >= 28)) ? 'daily' : 'monthly';
+            $summary = self::calculateRdSummary($installment, $schedCount, $rate, $freq, $method);
+            return $summary['maturity_amount'];
+        }
+
+        $looksLikeDailyTotal = ($schemeFreq === 'daily' && $comm > 0 && $p >= ($comm * 20));
+        if ($looksLikeDailyTotal) {
+            $days = (!empty($openedOn) && !empty($maturesOn))
+                ? max(1, Carbon::parse($openedOn)->diffInDays(Carbon::parse($maturesOn)))
+                : max(1, $months * 30);
+            $summary = self::calculateRdSummary($comm, $days, $rate, 'daily', $method);
+            return $summary['maturity_amount'];
+        }
+
+        $summary = self::calculateRdSummary($installment, $months, $rate, 'monthly', $method);
+        return $summary['maturity_amount'];
+    }
 }

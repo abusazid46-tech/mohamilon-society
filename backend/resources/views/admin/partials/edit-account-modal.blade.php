@@ -53,7 +53,7 @@
                     <label style="font-size: 11.5px; font-weight: 700; color: #334155; display: block; margin-bottom: 4px;">
                         Deposit Scheme <span style="color:#dc2626">*</span>
                     </label>
-                    <select name="scheme_id" id="editAccScheme" required onchange="onEditAccSchemeChange()" style="width: 100%; padding: 7px 10px; border: 1.5px solid #cbd5e1; border-radius: 6px; font-size: 13px; box-sizing: border-box;">
+                    <select name="scheme_id" id="editAccScheme" required onchange="onEditAccSchemeChange(); previewEditAccountMaturity();" style="width: 100%; padding: 7px 10px; border: 1.5px solid #cbd5e1; border-radius: 6px; font-size: 13px; box-sizing: border-box;">
                         @foreach($schemes as $s)
                         <option value="{{ $s->id }}" data-type="{{ strtolower($s->type) }}" data-rate="{{ $s->annual_rate }}" data-freq="{{ $s->deposit_frequency ?? 'monthly' }}">{{ $s->name }} ({{ strtoupper($s->type) }} · {{ $s->annual_rate }}%)</option>
                         @endforeach
@@ -72,14 +72,14 @@
                     <label style="font-size: 11.5px; font-weight: 700; color: #334155; display: block; margin-bottom: 4px;">
                         Custom Rate of Interest (% p.a.)
                     </label>
-                    <input type="number" name="custom_interest_rate" id="editAccRate" step="0.001" min="0" max="30" placeholder="Leave blank to use scheme rate" style="width: 100%; padding: 7px 10px; border: 1.5px solid #cbd5e1; border-radius: 6px; font-size: 13px; font-weight: 700; box-sizing: border-box;">
+                    <input type="number" name="custom_interest_rate" id="editAccRate" step="0.001" min="0" max="30" oninput="previewEditAccountMaturity()" placeholder="Leave blank to use scheme rate" style="width: 100%; padding: 7px 10px; border: 1.5px solid #cbd5e1; border-radius: 6px; font-size: 13px; font-weight: 700; box-sizing: border-box;">
                     <small id="editAccSchemeRateHint" class="muted" style="font-size: 10.5px;">Scheme default: --</small>
                 </div>
                 <div>
                     <label style="font-size: 11.5px; font-weight: 700; color: #334155; display: block; margin-bottom: 4px;">
                         Interest Calculation Method <span style="color:#dc2626">*</span>
                     </label>
-                    <select name="interest_method" id="editAccMethod" required style="width: 100%; padding: 7px 10px; border: 1.5px solid #cbd5e1; border-radius: 6px; font-size: 13px; box-sizing: border-box;">
+                    <select name="interest_method" id="editAccMethod" required onchange="previewEditAccountMaturity()" style="width: 100%; padding: 7px 10px; border: 1.5px solid #cbd5e1; border-radius: 6px; font-size: 13px; box-sizing: border-box;">
                         <option value="simple">Simple Interest</option>
                         <option value="compound">Compound Interest</option>
                     </select>
@@ -91,13 +91,13 @@
                     <label style="font-size: 11.5px; font-weight: 700; color: #334155; display: block; margin-bottom: 4px;">
                         Principal / Opening Amount (₹) <span style="color:#dc2626">*</span>
                     </label>
-                    <input type="number" name="principal" id="editAccPrincipal" step="0.01" min="0" required style="width: 100%; padding: 7px 10px; border: 1.5px solid #cbd5e1; border-radius: 6px; font-size: 13px; font-weight: 700; box-sizing: border-box;">
+                    <input type="number" name="principal" id="editAccPrincipal" step="0.01" min="0" required oninput="previewEditAccountMaturity()" style="width: 100%; padding: 7px 10px; border: 1.5px solid #cbd5e1; border-radius: 6px; font-size: 13px; font-weight: 700; box-sizing: border-box;">
                 </div>
                 <div id="editAccCommitmentWrap">
                     <label style="font-size: 11.5px; font-weight: 700; color: #334155; display: block; margin-bottom: 4px;">
                         RD Installment Commitment (₹/period)
                     </label>
-                    <input type="number" name="monthly_commitment" id="editAccCommitment" step="0.01" min="0" style="width: 100%; padding: 7px 10px; border: 1.5px solid #cbd5e1; border-radius: 6px; font-size: 13px; font-weight: 700; box-sizing: border-box;">
+                    <input type="number" name="monthly_commitment" id="editAccCommitment" step="0.01" min="0" oninput="previewEditAccountMaturity()" style="width: 100%; padding: 7px 10px; border: 1.5px solid #cbd5e1; border-radius: 6px; font-size: 13px; font-weight: 700; box-sizing: border-box;">
                 </div>
             </div>
 
@@ -106,13 +106,13 @@
                     <label style="font-size: 11.5px; font-weight: 700; color: #334155; display: block; margin-bottom: 4px;">
                         Opening Date
                     </label>
-                    <input type="date" name="opened_on" id="editAccOpenedOn" style="width: 100%; padding: 7px 10px; border: 1.5px solid #cbd5e1; border-radius: 6px; font-size: 13px; box-sizing: border-box;">
+                    <input type="date" name="opened_on" id="editAccOpenedOn" onchange="previewEditAccountMaturity()" style="width: 100%; padding: 7px 10px; border: 1.5px solid #cbd5e1; border-radius: 6px; font-size: 13px; box-sizing: border-box;">
                 </div>
                 <div>
                     <label style="font-size: 11.5px; font-weight: 700; color: #334155; display: block; margin-bottom: 4px;">
                         Maturity Date
                     </label>
-                    <input type="date" name="matures_on" id="editAccMaturesOn" style="width: 100%; padding: 7px 10px; border: 1.5px solid #cbd5e1; border-radius: 6px; font-size: 13px; box-sizing: border-box;">
+                    <input type="date" name="matures_on" id="editAccMaturesOn" onchange="previewEditAccountMaturity()" style="width: 100%; padding: 7px 10px; border: 1.5px solid #cbd5e1; border-radius: 6px; font-size: 13px; box-sizing: border-box;">
                 </div>
             </div>
 
@@ -122,7 +122,7 @@
                         Maturity Amount / Target (₹)
                     </label>
                     <div style="display: flex; gap: 6px;">
-                        <input type="number" name="maturity_amount" id="editAccMaturityAmount" step="0.01" min="0" style="flex: 1; padding: 7px 10px; border: 1.5px solid #cbd5e1; border-radius: 6px; font-size: 13px; font-weight: 700; box-sizing: border-box;">
+                        <input type="number" name="maturity_amount" id="editAccMaturityAmount" step="0.01" min="0" oninput="document.getElementById('editAccRecalcChk').checked = false;" style="flex: 1; padding: 7px 10px; border: 1.5px solid #cbd5e1; border-radius: 6px; font-size: 13px; font-weight: 700; box-sizing: border-box;">
                         <button type="button" onclick="previewEditAccountMaturity()" class="button secondary" style="padding: 6px 10px; font-size: 11px; font-weight: 700; white-space: nowrap;" title="Preview recalculated maturity from current fields">Calc</button>
                     </div>
                 </div>
@@ -291,13 +291,16 @@
         const openedStr = document.getElementById('editAccOpenedOn').value;
         const maturesStr = document.getElementById('editAccMaturesOn').value;
 
-        if (!openedStr || !maturesStr) return;
-        const d1 = new Date(openedStr + 'T00:00:00');
-        const d2 = new Date(maturesStr + 'T00:00:00');
-        const diffDays = Math.max(1, Math.round((d2 - d1) / (1000 * 60 * 60 * 24)));
-        const months = Math.max(1, Math.round(diffDays / 30.4375));
+        let diffDays = 365;
+        let months = 12;
+        if (openedStr && maturesStr) {
+            const d1 = new Date(openedStr + 'T00:00:00');
+            const d2 = new Date(maturesStr + 'T00:00:00');
+            diffDays = Math.max(1, Math.round((d2 - d1) / (1000 * 60 * 60 * 24)));
+            months = Math.max(1, Math.round(diffDays / 30.4375));
+        }
 
-        let maturity = principal;
+        let maturity = null;
         if (sType === 'fd' && principal > 0) {
             const t = months / 12;
             if (method === 'compound') {
@@ -305,27 +308,32 @@
             } else {
                 maturity = principal + (principal * (rate / 100) * t);
             }
-        } else if (sType === 'rd' && commitment > 0) {
-            const isDaily = sFreq === 'daily';
-            const n = isDaily ? diffDays : months;
-            const totalPrincipal = commitment * n;
-            if (method === 'compound') {
-                let mv = 0;
-                const qRate = rate / 400;
-                for (let i = 1; i <= n; i++) {
-                    const qRem = isDaily ? (4 * ((n - i + 1) / 365)) : ((n - i + 1) / 3);
-                    mv += commitment * Math.pow(1 + qRate, qRem);
+        } else if (sType === 'rd') {
+            const inst = commitment > 0 ? commitment : principal;
+            if (inst > 0) {
+                const isDaily = (sFreq === 'daily' && commitment > 0 && principal >= (commitment * 20));
+                const n = isDaily ? diffDays : months;
+                const totalPrincipal = inst * n;
+                if (method === 'compound') {
+                    let mv = 0;
+                    const qRate = rate / 400;
+                    for (let i = 1; i <= n; i++) {
+                        const qRem = isDaily ? (4 * ((n - i + 1) / 365)) : ((n - i + 1) / 3);
+                        mv += inst * Math.pow(1 + qRate, qRem);
+                    }
+                    maturity = mv;
+                } else if (isDaily) {
+                    maturity = totalPrincipal + (inst * ((n * (n + 1)) / 730) * (rate / 100));
+                } else {
+                    maturity = totalPrincipal + (inst * ((n * (n + 1)) / 24) * (rate / 100));
                 }
-                maturity = mv;
-            } else if (isDaily) {
-                maturity = totalPrincipal + (commitment * ((n * (n + 1)) / 730) * (rate / 100));
-            } else {
-                maturity = totalPrincipal + (commitment * ((n * (n + 1)) / 24) * (rate / 100));
             }
         }
 
-        document.getElementById('editAccMaturityAmount').value = maturity.toFixed(2);
-        document.getElementById('editAccRecalcChk').checked = true;
+        if (maturity !== null) {
+            document.getElementById('editAccMaturityAmount').value = maturity.toFixed(2);
+            document.getElementById('editAccRecalcChk').checked = true;
+        }
     }
 
     function closeEditAccountModal() {
