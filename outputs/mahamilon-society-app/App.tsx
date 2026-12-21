@@ -68,6 +68,7 @@ type LoanForm = {
   loanCategory: "member_loan" | "additional_loan";
   loanType: "personal" | "business" | "emergency";
   emiFrequency: "daily" | "weekly" | "monthly";
+  repaymentMode: "standard_emi" | "interest_only" | "flexible_part";
 };
 
 const emptyDashboard: Dashboard = { profile: { name: "", member_no: "", phone: "", email: null, address: "", nominee: "", occupation: null, kyc_status: "not_submitted", total_balance: "0", active_accounts: 0, mcs_score: 500, maximum_loan: 0 }, accounts: [], payments: [], loans: [], installments: [], repayments: [], notifications: [], ledger: [] };
@@ -138,7 +139,8 @@ function AppContent() {
     monthlyInterestRate: "1.00",
     loanCategory: "member_loan",
     loanType: "personal",
-    emiFrequency: "monthly"
+    emiFrequency: "monthly",
+    repaymentMode: "standard_emi"
   });
   const [loginErrors, setLoginErrors] = useState<Record<string, string>>({});
   const [regErrors, setRegErrors] = useState<Record<string, string>>({});
@@ -179,7 +181,8 @@ function AppContent() {
       setServerStatus({ state: "connected", detail: "Live Server & Database Synchronized" });
       setDashboard(data);
       setLiveSchemes(serverSchemes.map((s: any) => ({
-        id: String(s.id), title: s.name, type: s.type.toUpperCase() === "FD" ? "FD" : "RD",
+        id: String(s.id), title: s.name,
+        type: s.type.toUpperCase() === "FD" ? "FD" : (s.type.toUpperCase() === "SAVINGS" ? "SAVINGS" : "RD"),
         frequency: s.deposit_frequency ? s.deposit_frequency[0].toUpperCase() + s.deposit_frequency.slice(1) : "Monthly",
         amount: `Minimum ₹${Number(s.minimum_amount).toLocaleString("en-IN")}`,
         term: s.term_months ? `${s.term_months} months` : "Flexible", rate: `${s.annual_rate}% p.a.`,
@@ -378,6 +381,7 @@ function AppContent() {
         loan_category: loanForm.loanCategory,
         loan_type: loanForm.loanType,
         emi_frequency: loanForm.emiFrequency,
+        repayment_mode: loanForm.repaymentMode,
         amount: Number(loanForm.amount),
         purpose: loanForm.purpose,
         monthly_income: Number(loanForm.income),
@@ -390,7 +394,7 @@ function AppContent() {
       Alert.alert("Application failed", error instanceof ApiError ? error.message : "Server unavailable");
       return;
     }
-    setLoanForm({ amount: "", purpose: "", income: "", tenure: "", monthlyInterestRate: "1.00", loanCategory: "member_loan", loanType: "personal", emiFrequency: "monthly" });
+    setLoanForm({ amount: "", purpose: "", income: "", tenure: "", monthlyInterestRate: "1.00", loanCategory: "member_loan", loanType: "personal", emiFrequency: "monthly", repaymentMode: "standard_emi" });
   };
 
   const submitPayment = async (payment: any, utr: string) => {
@@ -404,8 +408,21 @@ function AppContent() {
     catch (error) { Alert.alert("Unable to update offer", error instanceof ApiError ? error.message : "Server unavailable"); }
   };
 
-  const submitLoanRepayment = async (id: number, amount: number, utr: string) => {
-    try { await api.submitLoanRepayment(id, amount, utr); await refreshData(); Alert.alert("Repayment submitted", "Staff will verify the UTR before updating your EMI schedule."); }
+  const submitLoanRepayment = async (
+    id: number,
+    amount: number,
+    utr: string,
+    paymentType: "regular_emi" | "interest_only" | "part_payment" = "regular_emi"
+  ) => {
+    if (!amount || amount <= 0) {
+      Alert.alert("Invalid amount", "Please enter a repayment amount greater than zero.");
+      return;
+    }
+    if (!utr.trim() || utr.trim().length < 6) {
+      Alert.alert("Invalid UTR", "Please enter a valid UTR reference (minimum 6 characters).");
+      return;
+    }
+    try { await api.submitLoanRepayment(id, amount, utr.trim(), paymentType); await refreshData(); Alert.alert("Repayment submitted", "Staff will verify the UTR before updating your loan ledger."); }
     catch (error) { Alert.alert("Repayment failed", error instanceof ApiError ? error.message : "Server unavailable"); }
   };
 
@@ -1122,9 +1139,12 @@ function AccountsScreen({
                     <InfoRow label="RD Current Balance" value={`₹${Number(account.balance).toLocaleString("en-IN")}`} emphasis />
                     <InfoRow
                       label="Installment Commitment"
-                      value={`₹${Number(account.monthly_commitment).toLocaleString("en-IN")} / ${account.deposit_frequency || "month"}`}
+                      value={`₹${Number(Number(account.monthly_commitment) > 0 ? account.monthly_commitment : account.principal).toLocaleString("en-IN")} / ${account.deposit_frequency || "month"}`}
                     />
-                    <InfoRow label="Interest Method" value={`${account.effective_interest_rate}% p.a. (${(account.interest_method || "simple").toLowerCase() === "compound" ? "Compound" : "Simple"})`} />
+                    <InfoRow label="Interest Rate & Method" value={`${account.effective_interest_rate}% p.a. (${(account.interest_method || "simple").toLowerCase() === "compound" ? "Compound" : "Simple"})`} />
+                    {account.matures_on && (
+                      <InfoRow label="Matures On" value={new Date(account.matures_on).toLocaleDateString()} />
+                    )}
                     {Number(account.total_due) > 0 ? (
                       <View style={{ marginVertical: 4 }}>
                         <InfoRow
@@ -1195,6 +1215,16 @@ function AccountsScreen({
           <InfoRow label="Status" value="Awaiting staff verification" emphasis />
         </Panel>
       ))}
+
+      {schemes.some((scheme) => scheme.type === "SAVINGS") && (
+        <Panel title="Savings Accounts" icon="wallet-outline">
+          {schemes
+            .filter((scheme) => scheme.type === "SAVINGS")
+            .map((scheme) => (
+              <SchemeCard key={scheme.id} scheme={scheme} />
+            ))}
+        </Panel>
+      )}
 
       <Panel title="RD Accounts" icon="repeat-outline">
         {schemes
@@ -1408,7 +1438,7 @@ function RdScheduleModal({
           <View style={styles.receiptModalDivider} />
           <Text style={styles.passbookAccHeader}>{account.scheme_name} · {account.account_no}</Text>
           <Text style={styles.passbookCertNo}>
-            Commitment: ₹{Number(account.monthly_commitment).toLocaleString("en-IN")} / {account.deposit_frequency || "month"}
+            Commitment: ₹{Number(Number(account.monthly_commitment) > 0 ? account.monthly_commitment : account.principal).toLocaleString("en-IN")} / {account.deposit_frequency || "month"}
           </Text>
 
           <View style={styles.passbookSummaryGrid}>
@@ -1495,9 +1525,19 @@ function LoanScreen({
   repayments: any[];
   profile: Dashboard["profile"];
   respondToOffer: (id: number, decision: "accept" | "decline") => void;
-  submitRepayment: (id: number, amount: number, utr: string) => void;
+  submitRepayment: (id: number, amount: number, utr: string, paymentType?: "regular_emi" | "interest_only" | "part_payment") => void;
 }) {
-  const [repaymentForms, setRepaymentForms] = useState<Record<number, { amount: string; utr: string }>>({});
+  const [repaymentForms, setRepaymentForms] = useState<Record<number, { amount: string; utr: string; paymentType: "regular_emi" | "interest_only" | "part_payment" }>>({});
+  const formatRepaymentMode = (mode?: string) => {
+    if (mode === "interest_only") return "Interest-Only + Bullet Principal";
+    if (mode === "flexible_part") return "Flexible Part-Payment / Interest-Only";
+    return "Standard Fixed EMI";
+  };
+  const formatPaymentType = (pType?: string) => {
+    if (pType === "interest_only") return "Only Interest";
+    if (pType === "part_payment") return "Part Payment";
+    return "Regular EMI";
+  };
   return (
     <>
       <Panel title="Mahamilon Credit Score" icon="speedometer-outline">
@@ -1522,7 +1562,23 @@ function LoanScreen({
           ))}
         </View>
         <Text style={styles.fieldLabel}>Loan type</Text>
-        <View style={styles.choiceRow}>{(["personal","business","emergency"] as const).map(value=><Pressable key={value} style={[styles.choice,form.loanType===value&&styles.choiceActive]} onPress={()=>setForm(prev=>({...prev,loanType:value,monthlyInterestRate:value==="business"?"1.20":(value==="emergency"?"0.85":"1.00")}))}><Text style={[styles.choiceText,form.loanType===value&&styles.choiceTextActive]}>{value==="emergency"?"Emergency health":value}</Text></Pressable>)}</View>
+        <View style={styles.choiceRow}>{(["personal", "business", "emergency"] as const).map(value => <Pressable key={value} style={[styles.choice, form.loanType === value && styles.choiceActive]} onPress={() => setForm(prev => ({ ...prev, loanType: value, monthlyInterestRate: value === "business" ? "1.20" : (value === "emergency" ? "0.85" : "1.00") }))}><Text style={[styles.choiceText, form.loanType === value && styles.choiceTextActive]}>{value === "emergency" ? "Emergency health" : value}</Text></Pressable>)}</View>
+        <Text style={styles.fieldLabel}>Repayment structure</Text>
+        <View style={styles.choiceRow}>
+          {([
+            { id: "standard_emi", label: "Standard EMI" },
+            { id: "interest_only", label: "Interest-Only" },
+            { id: "flexible_part", label: "Flexible Part-Pay" }
+          ] as const).map(opt => (
+            <Pressable
+              key={opt.id}
+              style={[styles.choice, form.repaymentMode === opt.id && styles.choiceActive]}
+              onPress={() => setForm(prev => ({ ...prev, repaymentMode: opt.id }))}
+            >
+              <Text style={[styles.choiceText, form.repaymentMode === opt.id && styles.choiceTextActive]}>{opt.label}</Text>
+            </Pressable>
+          ))}
+        </View>
         <Text style={styles.fieldLabel}>EMI frequency</Text>
         <View style={styles.choiceRow}>{(["daily", "weekly", "monthly"] as const).map(value => <Pressable key={value} style={[styles.choice, form.emiFrequency === value && styles.choiceActive]} onPress={() => setForm(prev => ({ ...prev, emiFrequency: value }))}><Text style={[styles.choiceText, form.emiFrequency === value && styles.choiceTextActive]}>{value}</Text></Pressable>)}</View>
         <FormInput
@@ -1549,10 +1605,29 @@ function LoanScreen({
           onChangeText={(income) => setForm((prev) => ({ ...prev, income }))}
         />
         <FormInput
-          label="Preferred tenure"
+          label="Preferred tenure (Months)"
           value={form.tenure}
+          keyboardType="numeric"
           onChangeText={(tenure) => setForm((prev) => ({ ...prev, tenure }))}
         />
+        {Number(form.amount) >= 1000 && Number(form.tenure) > 0 && (() => {
+          const amt = Number(form.amount);
+          const pm = Number(form.monthlyInterestRate || 0);
+          const mos = Number(form.tenure);
+          const periods = form.emiFrequency === "daily" ? mos * 30 : form.emiFrequency === "weekly" ? Math.ceil(mos * 4.345) : mos;
+          const pRate = form.emiFrequency === "daily" ? (pm / 100) / 30 : form.emiFrequency === "weekly" ? (pm / 100) / 4.345 : (pm / 100);
+          const perInt = amt * pRate;
+          const emi = pRate > 0 ? (amt * pRate * Math.pow(1 + pRate, periods)) / (Math.pow(1 + pRate, periods) - 1) : amt / periods;
+          return (
+            <View style={{ backgroundColor: "#eff6ff", borderColor: "#bfdbfe", borderWidth: 1, borderRadius: 8, padding: 10, marginBottom: 10 }}>
+              <Text style={{ fontSize: 12, fontWeight: "700", color: colors.navy }}>
+                {form.repaymentMode === "standard_emi"
+                  ? `Estimated ${form.emiFrequency.toUpperCase()} EMI: ₹${emi.toFixed(2)} (${periods} inst) · Month-1 Interest: ₹${(amt * (pm / 100)).toFixed(2)}`
+                  : `${formatRepaymentMode(form.repaymentMode)} · Periodic Interest: ₹${perInt.toFixed(2)}/${form.emiFrequency} (Principal ₹${amt.toLocaleString("en-IN")} via Part Payment or final period)`}
+              </Text>
+            </View>
+          );
+        })()}
         <ActionButton label="Submit Application" icon="send-outline" onPress={submitLoan} />
       </Panel>
 
@@ -1567,12 +1642,20 @@ function LoanScreen({
                 ⚠️ {allDueEmis.length} Loan Installment{allDueEmis.length > 1 ? "s" : ""} Due: ₹{totalLoanDue.toLocaleString("en-IN", { minimumFractionDigits: 2 })}
               </Text>
               <Text style={{ color: "#7f1d1d", fontSize: 12, marginTop: 2 }}>
-                Tap "Fill Due" on any pending installment below to populate its repayment amount.
+                Tap "Fill Due" or choose Only Interest / Part Payment below before submitting UTR.
               </Text>
             </View>
           );
         })()}
-        {loans.map((loan) => (
+        {loans.map((loan) => {
+          const currentForm = repaymentForms[loan.id] ?? {
+            amount: "",
+            utr: "",
+            paymentType: loan.repayment_mode === "interest_only" ? "interest_only" : (loan.repayment_mode === "flexible_part" ? "part_payment" : "regular_emi")
+          };
+          const intDue = Number(loan.current_interest_due ?? 0);
+          const penDue = Number(loan.current_penalty_due ?? 0);
+          return (
           <View key={loan.id} style={styles.loanItem}>
             <View style={styles.loanTop}>
               <Text style={styles.cardTitle}>{loan.purpose}</Text>
@@ -1582,17 +1665,21 @@ function LoanScreen({
               {loan.loan_category === "additional_loan" ? "Additional Loan · " : "Member Loan · "}
               {loan.loan_type} · {loan.emi_frequency} EMI · ₹{Number(loan.amount).toLocaleString("en-IN")}
             </Text>
-            <InfoRow label="MCS at application" value={String(loan.mcs_snapshot??profile.mcs_score)} />
-            {(loan.monthly_interest_rate!==undefined&&loan.monthly_interest_rate!==null || loan.annual_interest_rate) && (
+            <InfoRow label="Repayment structure" value={formatRepaymentMode(loan.repayment_mode)} />
+            <InfoRow label="MCS at application" value={String(loan.mcs_snapshot ?? profile.mcs_score)} />
+            {(loan.monthly_interest_rate !== undefined && loan.monthly_interest_rate !== null || loan.annual_interest_rate) && (
               <InfoRow
                 label="Loan interest"
-                value={`${Number(loan.monthly_interest_rate ?? (Number(loan.annual_interest_rate || 0) / 12)).toFixed(2)}% p.m.`}
+                value={`${Number(loan.monthly_interest_rate ?? (Number(loan.annual_interest_rate || 0) / 12)).toFixed(2)}% p.m. (${(loan.interest_method || "simple").toLowerCase() === "compound" ? "Compound" : "Simple"})`}
               />
             )}
-            {loan.outstanding_principal!==null&&loan.outstanding_principal!==undefined&&<InfoRow label="Outstanding principal" value={`₹${Number(loan.outstanding_principal).toLocaleString("en-IN")}`}/>}
-            {Boolean(loan.is_offer)&&loan.status==="submitted"&&<View style={styles.choiceRow}><Pressable style={[styles.choice,styles.choiceActive]} onPress={()=>respondToOffer(loan.id,"accept")}><Text style={styles.choiceTextActive}>Accept offer</Text></Pressable><Pressable style={styles.choice} onPress={()=>respondToOffer(loan.id,"decline")}><Text style={styles.choiceText}>Decline</Text></Pressable></View>}
-            {loan.loan_type==="emergency"&&["submitted","under_review"].includes(loan.status)&&<Text style={[styles.helperText,{color:colors.red}]}>Emergency decision due within 3 days of submission.</Text>}
-            {["approved","disbursed"].includes(loan.status)&&<>
+            {loan.outstanding_principal !== null && loan.outstanding_principal !== undefined && <InfoRow label="Outstanding principal" value={`₹${Number(loan.outstanding_principal).toLocaleString("en-IN")}`} />}
+            {["approved", "disbursed"].includes(loan.status) && intDue > 0 && (
+              <InfoRow label="Current period interest due" value={`₹${(intDue + penDue).toLocaleString("en-IN", { minimumFractionDigits: 2 })}`} />
+            )}
+            {Boolean(loan.is_offer) && loan.status === "submitted" && <View style={styles.choiceRow}><Pressable style={[styles.choice, styles.choiceActive]} onPress={() => respondToOffer(loan.id, "accept")}><Text style={styles.choiceTextActive}>Accept offer</Text></Pressable><Pressable style={styles.choice} onPress={() => respondToOffer(loan.id, "decline")}><Text style={styles.choiceText}>Decline</Text></Pressable></View>}
+            {loan.loan_type === "emergency" && ["submitted", "under_review"].includes(loan.status) && <Text style={[styles.helperText, { color: colors.red }]}>Emergency decision due within 3 days of submission.</Text>}
+            {["approved", "disbursed"].includes(loan.status) && <>
               {installments
                 .filter((item) => item.loan_id === loan.id && item.status !== "paid")
                 .slice(0, 4)
@@ -1624,7 +1711,7 @@ function LoanScreen({
                         onPress={() =>
                           setRepaymentForms((prev) => ({
                             ...prev,
-                            [loan.id]: { amount: dueAmt.toFixed(2), utr: prev[loan.id]?.utr ?? "" }
+                            [loan.id]: { amount: dueAmt.toFixed(2), utr: currentForm.utr, paymentType: currentForm.paymentType }
                           }))
                         }
                         style={{ backgroundColor: isDueOrOverdue ? colors.red : colors.navy, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 }}
@@ -1634,15 +1721,41 @@ function LoanScreen({
                     </View>
                   );
                 })}
-              <FormInput label="Repayment amount" value={repaymentForms[loan.id]?.amount ?? ""} keyboardType="numeric" onChangeText={(amount) => setRepaymentForms(prev => ({ ...prev, [loan.id]: { amount, utr: prev[loan.id]?.utr ?? "" } }))} />
-              <FormInput label="Payment UTR" value={repaymentForms[loan.id]?.utr ?? ""} autoCapitalize="characters" onChangeText={(utr) => setRepaymentForms(prev => ({ ...prev, [loan.id]: { amount: prev[loan.id]?.amount ?? "", utr } }))} />
-              <ActionButton label="Submit Repayment" icon="card-outline" onPress={() => submitRepayment(loan.id, Number(repaymentForms[loan.id]?.amount), repaymentForms[loan.id]?.utr ?? "")} />
+              <Text style={[styles.fieldLabel, { marginTop: 10 }]}>Payment type</Text>
+              <View style={styles.choiceRow}>
+                {([
+                  { id: "regular_emi", label: "Regular EMI" },
+                  { id: "interest_only", label: "Only Interest" },
+                  { id: "part_payment", label: "Part Payment" }
+                ] as const).map(opt => (
+                  <Pressable
+                    key={opt.id}
+                    style={[styles.choice, currentForm.paymentType === opt.id && styles.choiceActive]}
+                    onPress={() =>
+                      setRepaymentForms((prev) => ({
+                        ...prev,
+                        [loan.id]: {
+                          amount: opt.id === "interest_only" && (intDue + penDue) > 0 ? (intDue + penDue).toFixed(2) : currentForm.amount,
+                          utr: currentForm.utr,
+                          paymentType: opt.id
+                        }
+                      }))
+                    }
+                  >
+                    <Text style={[styles.choiceText, currentForm.paymentType === opt.id && styles.choiceTextActive]}>{opt.label}</Text>
+                  </Pressable>
+                ))}
+              </View>
+              <FormInput label="Repayment amount" value={currentForm.amount} keyboardType="numeric" onChangeText={(amount) => setRepaymentForms(prev => ({ ...prev, [loan.id]: { amount, utr: currentForm.utr, paymentType: currentForm.paymentType } }))} />
+              <FormInput label="Payment UTR" value={currentForm.utr} autoCapitalize="characters" onChangeText={(utr) => setRepaymentForms(prev => ({ ...prev, [loan.id]: { amount: currentForm.amount, utr, paymentType: currentForm.paymentType } }))} />
+              <ActionButton label={`Submit ${formatPaymentType(currentForm.paymentType)}`} icon="card-outline" onPress={() => submitRepayment(loan.id, Number(currentForm.amount), currentForm.utr, currentForm.paymentType)} />
             </>}
           </View>
-        ))}
+        );
+        })}
       </Panel>
       <Panel title="Repayment History" icon="checkmark-done-outline">
-        {repayments.length === 0 ? <Text style={styles.helperText}>No repayments submitted.</Text> : repayments.map(item => <InfoRow key={item.id} label={`${item.application_no} · ${item.utr}`} value={`₹${Number(item.amount).toLocaleString("en-IN")} · ${item.status}`} />)}
+        {repayments.length === 0 ? <Text style={styles.helperText}>No repayments submitted.</Text> : repayments.map(item => <InfoRow key={item.id} label={`${item.application_no} · ${formatPaymentType(item.payment_type)} · ${item.utr}`} value={`₹${Number(item.amount).toLocaleString("en-IN")} · ${item.status}`} />)}
       </Panel>
     </>
   );

@@ -241,8 +241,16 @@ export const api = {
   applyLoan: (payload: unknown) => request("/loans", { method: "POST", body: JSON.stringify(payload) }),
   respondToLoanOffer: (id: number, decision: "accept" | "decline") =>
     request(`/loans/${id}/offer-response`, { method: "POST", body: JSON.stringify({ decision }) }),
-  submitLoanRepayment: (id: number, amount: number, utr: string) =>
-    request(`/loans/${id}/repayments`, { method: "POST", body: JSON.stringify({ amount, utr }) }),
+  submitLoanRepayment: (
+    id: number,
+    amount: number,
+    utr: string,
+    payment_type: "regular_emi" | "interest_only" | "part_payment" = "regular_emi"
+  ) =>
+    request(`/loans/${id}/repayments`, {
+      method: "POST",
+      body: JSON.stringify({ amount, utr, payment_type })
+    }),
   markNotificationRead: (id: number) => request(`/notifications/${id}/read`, { method: "POST" }),
   uploadKyc: async (type: string, asset: { uri: string; name: string; mimeType?: string }) => {
     const form = new FormData();

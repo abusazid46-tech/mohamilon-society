@@ -108,11 +108,15 @@ class MemberController extends Controller
         $loanDues = FinancialAutomation::readOnlyLoanDues($member->id);
         $loanDueSummary = (object) $loanDues['summary'];
 
+        $defaultRateExpr = $member->default_interest_rate !== null
+            ? (float) $member->default_interest_rate
+            : 'NULL';
+
         $accounts = DB::table('accounts')->join('schemes', 'schemes.id', '=', 'accounts.scheme_id')
             ->where('member_id', $member->id)
             ->select('accounts.*', 'schemes.name as scheme_name', 'schemes.type as scheme_type',
                 'schemes.code as scheme_code', 'schemes.deposit_frequency', 'schemes.term_months',
-                DB::raw('COALESCE(accounts.custom_interest_rate, schemes.annual_rate) as effective_interest_rate'),
+                DB::raw("COALESCE(accounts.custom_interest_rate, {$defaultRateExpr}, schemes.annual_rate) as effective_interest_rate"),
                 DB::raw("COALESCE(accounts.interest_method, '" . ($member->interest_method ?? 'simple') . "', 'simple') as interest_method"))
             ->get()
             ->map(function ($acc) use ($rdDuesMap) {
@@ -278,6 +282,10 @@ class MemberController extends Controller
     {
         $member = $this->member($request);
 
+        $defaultRateExpr = $member->default_interest_rate !== null
+            ? (float) $member->default_interest_rate
+            : 'NULL';
+
         $account = DB::table('accounts')
             ->join('schemes', 'schemes.id', '=', 'accounts.scheme_id')
             ->where('accounts.id', $id)
@@ -290,7 +298,8 @@ class MemberController extends Controller
                 'schemes.deposit_frequency',
                 'schemes.term_months',
                 'schemes.annual_rate as default_rate',
-                DB::raw('COALESCE(accounts.custom_interest_rate, schemes.annual_rate) as effective_interest_rate')
+                DB::raw("COALESCE(accounts.custom_interest_rate, {$defaultRateExpr}, schemes.annual_rate) as effective_interest_rate"),
+                DB::raw("COALESCE(accounts.interest_method, '" . ($member->interest_method ?? 'simple') . "', 'simple') as interest_method")
             )
             ->firstOrFail();
 
