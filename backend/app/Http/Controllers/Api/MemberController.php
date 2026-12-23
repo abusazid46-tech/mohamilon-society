@@ -251,24 +251,24 @@ class MemberController extends Controller
         ]);
         $member = $this->member($request);
         $scheme = DB::table('schemes')->where('id', $data['scheme_id'])->where('active', true)->firstOrFail();
-        $isFd = $scheme->type === 'fd';
-        $shares = $isFd ? 0 : max(1, (int) ($data['share_count'] ?? 1));
-        $calculatedShareDeposit = $shares * 500;
-        if (! $isFd && (empty($data['opening_deposit']) || (in_array($scheme->type, ['savings', 'rd'], true) && (float) $data['opening_deposit'] < $calculatedShareDeposit))) {
-            $data['opening_deposit'] = $calculatedShareDeposit;
+        $rules = \App\Services\DepositCalculator::resolveShareAndDepositRules(
+            $scheme,
+            isset($data['share_count']) ? (int) $data['share_count'] : null,
+            isset($data['opening_deposit']) ? (float) $data['opening_deposit'] : null,
+            max(1000.0, (float) $scheme->minimum_amount)
+        );
+        $shares = $rules['share_count'];
+        $minimum = $rules['minimum_deposit'];
+        if ($rules['share_allowed'] && (empty($data['opening_deposit']) || (float) $data['opening_deposit'] < $minimum)) {
+            $data['opening_deposit'] = $minimum;
         }
-        $minimum = $isFd
-            ? max(1000.0, (float) $scheme->minimum_amount)
-            : (in_array($scheme->type, ['savings', 'rd'], true) || in_array($scheme->code, ['SAVINGS', 'RD-MONTHLY'], true)
-                ? $calculatedShareDeposit
-                : (float) $scheme->minimum_amount);
         if ((float) $data['opening_deposit'] < $minimum) {
             return response()->json(['message' => "Minimum amount is ₹".number_format($minimum, 2)], 422);
         }
         $id = DB::table('accounts')->insertGetId([
             'account_no' => 'AC'.now()->format('ymd').str_pad((string) random_int(1, 999999), 6, '0', STR_PAD_LEFT),
             'member_id' => $member->id, 'scheme_id' => $scheme->id, 'share_count' => $shares,
-            'monthly_commitment' => (!$isFd && (in_array($scheme->code, ['SAVINGS','RD-MONTHLY'], true) || $scheme->type === 'rd')) ? 500 * $shares : 0,
+            'monthly_commitment' => $rules['monthly_commitment'],
             'principal' => $data['opening_deposit'], 'balance' => 0,
             'interest_method' => $member->interest_method ?? 'simple',
             'status' => 'pending',

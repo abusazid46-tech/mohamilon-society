@@ -564,17 +564,22 @@ class AdminController extends Controller
 
         $scheme = DB::table('schemes')->where('id', $data['scheme_id'])->where('active', true)->firstOrFail();
         $isFdScheme = $scheme->type === 'fd';
-        $shares = $isFdScheme ? 0 : max(1, (int) ($data['share_count'] ?? 1));
-        $calculatedShareDeposit = $shares * 500;
-        if (! $isFdScheme && (empty($data['opening_deposit']) || (in_array($scheme->type, ['savings', 'rd'], true) && (float) $data['opening_deposit'] < $calculatedShareDeposit))) {
-            $data['opening_deposit'] = $calculatedShareDeposit;
+        $rules = DepositCalculator::resolveShareAndDepositRules(
+            $scheme,
+            isset($data['share_count']) ? (int) $data['share_count'] : null,
+            isset($data['opening_deposit']) ? (float) $data['opening_deposit'] : null,
+            1000.0
+        );
+        $shares = $rules['share_count'];
+        $minimum = $rules['minimum_deposit'];
+        if ($rules['share_allowed'] && (empty($data['opening_deposit']) || (float) $data['opening_deposit'] < $minimum)) {
+            $data['opening_deposit'] = $minimum;
         }
-        $minimum = $isFdScheme
-            ? 1000.0
-            : (in_array($scheme->code, ['SAVINGS','RD-MONTHLY'], true) ? $calculatedShareDeposit : (float) $scheme->minimum_amount);
         abort_if((float) $data['opening_deposit'] < $minimum, 422, $isFdScheme
             ? "Opening deposit for Fixed Deposit must be at least ₹" . number_format($minimum, 2) . "."
-            : "Opening deposit is below the required minimum (₹{$minimum} for {$shares} share(s)).");
+            : ($rules['share_allowed']
+                ? "Opening deposit is below the required minimum (₹" . number_format($minimum, 2) . " for {$shares} share(s) at ₹{$rules['share_value']} each)."
+                : "Opening deposit for {$scheme->name} must be at least ₹" . number_format($minimum, 2) . "."));
 
         $interestMethod = in_array($data['interest_method'] ?? '', ['simple', 'compound'], true)
             ? $data['interest_method']
@@ -583,7 +588,7 @@ class AdminController extends Controller
         $canApprove = ! $isNewApplicant && StaffPermissions::allows($request->user(), 'account.approve');
         $accountNo = $this->accountNumber();
 
-        DB::transaction(function () use ($request, $data, $scheme, $shares, $isFdScheme, $interestMethod, $canApprove, $accountNo, $isNewApplicant, $member) {
+        DB::transaction(function () use ($request, $data, $scheme, $shares, $rules, $isFdScheme, $interestMethod, $canApprove, $accountNo, $isNewApplicant, $member) {
             $memberId = $member?->id;
             $memberNo = $member?->member_no;
             $joiningDate = !empty($data['date_of_joining']) ? Carbon::parse($data['date_of_joining']) : now();
@@ -708,7 +713,7 @@ class AdminController extends Controller
 
             $id = DB::table('accounts')->insertGetId([
                 'account_no' => $accountNo, 'member_id' => $memberId, 'scheme_id' => $data['scheme_id'],
-                'share_count' => $shares, 'monthly_commitment' => (!$isFdScheme && in_array($scheme->code, ['SAVINGS','RD-MONTHLY'], true)) ? 500 * $shares : 0,
+                'share_count' => $shares, 'monthly_commitment' => $rules['monthly_commitment'],
                 'principal' => $data['opening_deposit'], 'balance' => 0, 'custom_interest_rate' => $data['custom_interest_rate'] ?? null,
                 'interest_method' => $interestMethod,
                 'maturity_amount' => $maturityAmount,

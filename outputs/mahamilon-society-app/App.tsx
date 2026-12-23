@@ -105,8 +105,8 @@ function AppContent() {
     mpin: ""
   });
   const [accountForm, setAccountForm] = useState<AccountForm>({
-    plan: "Daily RD Account",
-    deposit: "500",
+    plan: "Daily Deposit Account",
+    deposit: "50",
     shares: "1"
   });
   const [passbookAccount, setPassbookAccount] = useState<MemberAccount | null>(null);
@@ -336,15 +336,20 @@ function AppContent() {
       return;
     }
     const isFdScheme = scheme.type === "FD";
-    const shares = isFdScheme ? 0 : Math.max(1, Number(accountForm.shares) || 1);
-    const calculatedDeposit = isFdScheme ? 1000 : shares * 500;
+    const isSavingsScheme = scheme.type === "SAVINGS";
+    const noShares = isFdScheme || isSavingsScheme;
+    const shareUnit = scheme.frequency === "Daily" ? 50 : 500;
+    const shares = noShares ? 0 : Math.max(1, Number(accountForm.shares) || 1);
+    const calculatedDeposit = isFdScheme ? 1000 : (isSavingsScheme ? 500 : shares * shareUnit);
     const depositAmount = Number(accountForm.deposit) || calculatedDeposit;
     if (depositAmount < calculatedDeposit) {
       Alert.alert(
         "Deposit too low",
         isFdScheme
           ? `Minimum opening deposit for Fixed Deposit is ₹${calculatedDeposit.toLocaleString("en-IN")}.`
-          : `Minimum opening deposit for ${shares} share(s) is ₹${calculatedDeposit.toLocaleString("en-IN")}.`
+          : isSavingsScheme
+            ? `Minimum opening deposit for Savings Account is ₹${calculatedDeposit.toLocaleString("en-IN")}.`
+            : `Minimum opening deposit for ${shares} share(s) (₹${shareUnit}/share) is ₹${calculatedDeposit.toLocaleString("en-IN")}.`
       );
       return;
     }
@@ -356,7 +361,7 @@ function AppContent() {
       Alert.alert("Request failed", error instanceof ApiError ? error.message : "Server unavailable");
       return;
     }
-    setAccountForm({ plan: "Daily RD Account", deposit: "500", shares: "1" });
+    setAccountForm({ plan: "Daily Deposit Account", deposit: "50", shares: "1" });
   };
 
   const submitLoan = async () => {
@@ -1252,12 +1257,15 @@ function AccountsScreen({
               style={[styles.quickAction, selected && { borderColor: colors.navy, backgroundColor: "#edf4ff" }]}
               onPress={() => {
                 const isFd = scheme.type === "FD";
+                const isSavings = scheme.type === "SAVINGS";
+                const noShares = isFd || isSavings;
+                const shareUnit = scheme.frequency === "Daily" ? 50 : 500;
                 const sharesNum = Math.max(1, parseInt(form.shares, 10) || 1);
                 setForm((prev) => ({
                   ...prev,
                   plan: scheme.title,
-                  shares: isFd ? "0" : (prev.shares === "0" ? "1" : prev.shares),
-                  deposit: isFd ? "20000" : String(sharesNum * 500)
+                  shares: noShares ? "0" : (prev.shares === "0" ? "1" : prev.shares),
+                  deposit: isFd ? "20000" : (isSavings ? "500" : String(sharesNum * shareUnit))
                 }));
               }}
             >
@@ -1266,39 +1274,63 @@ function AccountsScreen({
             </Pressable>
           );
         })}
-        {(schemes.find((s) => s.title === form.plan)?.type === "FD") ? (
-          <Text style={styles.sharesCalculationHint}>
-            Fixed Deposit accounts do not allot society shares. Enter Opening Deposit Amount directly below.
-          </Text>
-        ) : (
-          <>
-            <FormInput
-              label="Number of ₹500 monthly shares"
-              value={form.shares}
-              keyboardType="numeric"
-              onChangeText={(shares) => {
-                const num = Math.max(1, parseInt(shares, 10) || 1);
-                setForm((prev) => ({
-                  ...prev,
-                  shares,
-                  deposit: String(num * 500)
-                }));
-              }}
-            />
-            <Text style={styles.sharesCalculationHint}>
-              ₹500 per share: {form.shares || 1} share(s) = ₹{((Math.max(1, parseInt(form.shares, 10) || 1)) * 500).toLocaleString("en-IN")} opening deposit
-            </Text>
-          </>
-        )}
+        {(() => {
+          const selectedScheme = schemes.find((s) => s.title === form.plan);
+          const selectedType = selectedScheme?.type;
+          const isDaily = selectedScheme?.frequency === "Daily";
+          const shareUnit = isDaily ? 50 : 500;
+          if (selectedType === "FD") {
+            return (
+              <Text style={styles.sharesCalculationHint}>
+                Fixed Deposit accounts do not allot society shares. Enter Opening Deposit Amount directly below.
+              </Text>
+            );
+          }
+          if (selectedType === "SAVINGS") {
+            return (
+              <Text style={styles.sharesCalculationHint}>
+                Savings accounts do not allot society shares. Enter Opening Deposit Amount directly below.
+              </Text>
+            );
+          }
+          return (
+            <>
+              <FormInput
+                label={`Number of ₹${shareUnit} ${isDaily ? "daily" : "monthly"} shares`}
+                value={form.shares}
+                keyboardType="numeric"
+                onChangeText={(shares) => {
+                  const num = Math.max(1, parseInt(shares, 10) || 1);
+                  setForm((prev) => ({
+                    ...prev,
+                    shares,
+                    deposit: String(num * shareUnit)
+                  }));
+                }}
+              />
+              <Text style={styles.sharesCalculationHint}>
+                ₹{shareUnit} per share: {form.shares || 1} share(s) = ₹{((Math.max(1, parseInt(form.shares, 10) || 1)) * shareUnit).toLocaleString("en-IN")} opening deposit
+              </Text>
+            </>
+          );
+        })()}
         <FormInput
           label="Opening deposit (₹)"
           value={form.deposit}
           keyboardType="numeric"
-          error={
-            (schemes.find((s) => s.title === form.plan)?.type === "FD")
-              ? (Number(form.deposit) < 1000 ? "Minimum Fixed Deposit opening amount is ₹1,000" : undefined)
-              : (Number(form.deposit) < (Math.max(1, parseInt(form.shares, 10) || 1) * 500) ? `Minimum deposit for ${form.shares || 1} share(s) is ₹${(Math.max(1, parseInt(form.shares, 10) || 1) * 500).toLocaleString("en-IN")}` : undefined)
-          }
+          error={(() => {
+            const selectedScheme = schemes.find((s) => s.title === form.plan);
+            const selectedType = selectedScheme?.type;
+            const shareUnit = selectedScheme?.frequency === "Daily" ? 50 : 500;
+            if (selectedType === "FD") {
+              return Number(form.deposit) < 1000 ? "Minimum Fixed Deposit opening amount is ₹1,000" : undefined;
+            }
+            if (selectedType === "SAVINGS") {
+              return Number(form.deposit) < 500 ? "Minimum Savings opening amount is ₹500" : undefined;
+            }
+            const minReq = Math.max(1, parseInt(form.shares, 10) || 1) * shareUnit;
+            return Number(form.deposit) < minReq ? `Minimum deposit for ${form.shares || 1} share(s) is ₹${minReq.toLocaleString("en-IN")}` : undefined;
+          })()}
           onChangeText={(deposit) => setForm((prev) => ({ ...prev, deposit }))}
         />
         <ActionButton label="Submit Request" icon="cloud-upload-outline" onPress={submitAccount} />

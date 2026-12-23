@@ -278,4 +278,72 @@ final class DepositCalculator
         $summary = self::calculateRdSummary($installment, $months, $rate, 'monthly', $method);
         return $summary['maturity_amount'];
     }
+
+    /**
+     * Resolves share allotment eligibility, per-share value, and minimum opening deposit per scheme.
+     * - FD & Savings: Share allotment disabled (0 shares).
+     * - Daily RD: ₹50 per share (min ₹50).
+     * - Monthly RD: ₹500 per share (min ₹500).
+     */
+    public static function resolveShareAndDepositRules(
+        object $scheme,
+        ?int $requestedShares = null,
+        ?float $requestedDeposit = null,
+        float $fdFloor = 1000.0
+    ): array {
+        $type = strtolower((string) ($scheme->type ?? ''));
+        $freq = strtolower((string) ($scheme->deposit_frequency ?? ''));
+        $code = strtoupper((string) ($scheme->code ?? ''));
+
+        $isFd = $type === 'fd';
+        $isSavings = $type === 'savings';
+        $isRd = $type === 'rd';
+        $isDailyRd = $isRd && ($freq === 'daily' || $code === 'RD-DAILY');
+
+        if ($isFd) {
+            $min = max($fdFloor, 1000.0);
+            $opening = ($requestedDeposit !== null && $requestedDeposit > 0) ? (float) $requestedDeposit : $min;
+            return [
+                'share_allowed' => false,
+                'is_daily_rd' => false,
+                'share_value' => 0,
+                'share_count' => 0,
+                'minimum_deposit' => $min,
+                'opening_deposit' => $opening,
+                'monthly_commitment' => 0.0,
+            ];
+        }
+
+        if ($isSavings) {
+            $min = max(1.0, (float) ($scheme->minimum_amount ?? 500.0));
+            $opening = ($requestedDeposit !== null && $requestedDeposit > 0) ? (float) $requestedDeposit : $min;
+            return [
+                'share_allowed' => false,
+                'is_daily_rd' => false,
+                'share_value' => 0,
+                'share_count' => 0,
+                'minimum_deposit' => $min,
+                'opening_deposit' => $opening,
+                'monthly_commitment' => 0.0,
+            ];
+        }
+
+        // RD (Daily = ₹50/share, Monthly = ₹500/share)
+        $shareValue = $isDailyRd ? 50 : 500;
+        $shares = max(1, (int) ($requestedShares ?? 1));
+        $calculatedDeposit = (float) ($shares * $shareValue);
+        $opening = ($requestedDeposit !== null && $requestedDeposit >= $calculatedDeposit)
+            ? (float) $requestedDeposit
+            : $calculatedDeposit;
+
+        return [
+            'share_allowed' => true,
+            'is_daily_rd' => $isDailyRd,
+            'share_value' => $shareValue,
+            'share_count' => $shares,
+            'minimum_deposit' => $calculatedDeposit,
+            'opening_deposit' => $opening,
+            'monthly_commitment' => $calculatedDeposit,
+        ];
+    }
 }

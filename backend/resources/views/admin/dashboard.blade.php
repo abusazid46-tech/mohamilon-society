@@ -989,7 +989,7 @@
                         </label>
                         <select name="scheme_id" id="customerCreateSchemeSelect" onchange="onCustomerCreateSchemeChange()" required style="width: 100%; padding: 9px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; background: white;">
                             @foreach($schemes as $s)
-                                <option value="{{ $s->id }}" data-type="{{ $s->type }}" data-min="{{ $s->minimum_amount }}" data-rate="{{ $s->annual_rate }}" @selected(old('scheme_id') == $s->id)>{{ $s->name }} ({{ strtoupper($s->type) }})</option>
+                                <option value="{{ $s->id }}" data-type="{{ $s->type }}" data-freq="{{ $s->deposit_frequency ?? 'monthly' }}" data-code="{{ $s->code ?? '' }}" data-min="{{ $s->minimum_amount }}" data-rate="{{ $s->annual_rate }}" @selected(old('scheme_id') == $s->id)>{{ $s->name }} ({{ strtoupper($s->type) }})</option>
                             @endforeach
                         </select>
                         @error('scheme_id')
@@ -998,11 +998,11 @@
                     </div>
 
                     <div id="customerCreateShareBox">
-                        <label style="font-size: 11.5px; font-weight: 700; color: #475569; display: block; margin-bottom: 5px;">
+                        <label id="customerCreateShareLabel" style="font-size: 11.5px; font-weight: 700; color: #475569; display: block; margin-bottom: 5px;">
                             Allotment of Shares <span id="customerCreateShareReq" style="color:#dc2626">*</span>
                         </label>
-                        <input name="share_count" id="customerCreateShareCount" type="number" min="1" max="100" value="{{ old('share_count', 1) }}" oninput="calcCustomerCreateDeposit()" required style="width: 100%; padding: 9px 12px; border: 1px solid {{ $errors->has('share_count') ? '#dc2626' : '#cbd5e1' }}; border-radius: 6px; font-size: 13px; font-weight: 700;">
-                        <span id="customerCreateShareFdHint" style="display:none; font-size: 10.5px; color: #b45309; font-weight: 700; margin-top: 3px;">Disabled for Fixed Deposit (No share allotment)</span>
+                        <input name="share_count" id="customerCreateShareCount" type="number" min="0" max="100" value="{{ old('share_count', 1) }}" oninput="calcCustomerCreateDeposit()" required style="width: 100%; padding: 9px 12px; border: 1px solid {{ $errors->has('share_count') ? '#dc2626' : '#cbd5e1' }}; border-radius: 6px; font-size: 13px; font-weight: 700;">
+                        <span id="customerCreateShareFdHint" style="display:none; font-size: 10.5px; color: #b45309; font-weight: 700; margin-top: 3px;">Disabled for this account type (No share allotment)</span>
                         @error('share_count')
                             <span style="font-size: 11px; color: #dc2626; font-weight: 700; margin-top: 3px; display: block;"><i class="bi bi-exclamation-circle-fill"></i> {{ $message }}</span>
                         @enderror
@@ -2523,9 +2523,9 @@
             </div>
             <h3>Account details</h3>
             <div class="row">
-                <div class="field"><label>Account plan</label><select name="scheme_id" id="adminSchemeSelect" onchange="calcAdminAccountDeposit()" required>@foreach($schemes as $s)<option value="{{$s->id}}" data-type="{{$s->type}}" data-min="{{$s->minimum_amount}}" @selected((string)old('scheme_id')===(string)$s->id)>{{$s->name}} ({{$s->annual_rate}}%)</option>@endforeach</select></div>
-                <div class="field" id="adminAccountShareWrap"><label>Shares (&#8377;500 each)</label><input name="share_count" id="adminAccountShareCount" type="number" value="{{old('share_count',1)}}" min="1" max="100" oninput="calcAdminAccountDeposit()"><small id="adminAccountShareFdNote" class="muted" style="display:none;color:#b45309;font-size:10.5px;">Disabled for FD (No share allotment)</small></div>
-                <div class="field"><label>Opening amount (&#8377;)</label><input name="opening_deposit" id="adminAccountOpeningDeposit" value="{{old('opening_deposit', 500)}}" type="number" min="500" step="10" required></div>
+                <div class="field"><label>Account plan</label><select name="scheme_id" id="adminSchemeSelect" onchange="calcAdminAccountDeposit()" required>@foreach($schemes as $s)<option value="{{$s->id}}" data-type="{{$s->type}}" data-freq="{{$s->deposit_frequency ?? 'monthly'}}" data-code="{{$s->code ?? ''}}" data-min="{{$s->minimum_amount}}" @selected((string)old('scheme_id')===(string)$s->id)>{{$s->name}} ({{$s->annual_rate}}%)</option>@endforeach</select></div>
+                <div class="field" id="adminAccountShareWrap"><label id="adminAccountShareLabel">Shares (&#8377;500 each)</label><input name="share_count" id="adminAccountShareCount" type="number" value="{{old('share_count',1)}}" min="0" max="100" oninput="calcAdminAccountDeposit()"><small id="adminAccountShareFdNote" class="muted" style="display:none;color:#b45309;font-size:10.5px;">Disabled (No share allotment)</small></div>
+                <div class="field"><label>Opening amount (&#8377;)</label><input name="opening_deposit" id="adminAccountOpeningDeposit" value="{{old('opening_deposit', 500)}}" type="number" min="50" step="10" required></div>
                 <div class="field"><label>Custom interest % (optional)</label><input name="custom_interest_rate" value="{{old('custom_interest_rate')}}" type="number" step=".001" min="0" max="30" placeholder="Blank = plan rate"></div>
                 <div class="field"><label>Interest method</label><select name="interest_method"><option value="simple" @selected(old('interest_method','simple')==='simple')>Simple Interest</option><option value="compound" @selected(old('interest_method')==='compound')>Compound Interest</option></select></div>
                 <div class="field"><label>Deposit Tenure (Months)</label><input name="tenure_months" type="number" min="1" max="600" value="{{old('tenure_months', 12)}}" placeholder="e.g. 12, 24, 36, 60"></div>
@@ -2560,7 +2560,7 @@
 
         <h3>Account requests and active accounts</h3>
         <table><thead><tr style="background:#0284c7;color:white;"><th style="color:white;">Member / account</th><th style="color:white;">Plan</th><th style="color:white;">Amount / shares</th><th style="color:white;">Interest</th><th style="color:white;">Workflow</th><th style="color:white;">Actions</th></tr></thead><tbody id="accountsTableBody">
-        @foreach($accounts as $a)<tr class="account-row" data-search="{{ strtolower($a->name . ' ' . $a->member_no . ' ' . $a->account_no . ' ' . $a->scheme_name . ' ' . $a->status . ' ' . $a->onboarding_status) }}"><td><b>{{$a->name}}</b><br>{{$a->member_no}} · {{$a->account_no}}</td><td>{{$a->scheme_name}}</td><td>&#8377;{{number_format($a->principal,2)}}<br>{{ ($a->scheme_type ?? '') === 'fd' ? 'No Shares (FD)' : ($a->share_count . ' share(s)') }}</td><td>
+        @foreach($accounts as $a)<tr class="account-row" data-search="{{ strtolower($a->name . ' ' . $a->member_no . ' ' . $a->account_no . ' ' . $a->scheme_name . ' ' . $a->status . ' ' . $a->onboarding_status) }}"><td><b>{{$a->name}}</b><br>{{$a->member_no}} · {{$a->account_no}}</td><td>{{$a->scheme_name}}</td><td>&#8377;{{number_format($a->principal,2)}}<br>{{ (($a->scheme_type ?? '') === 'fd') ? 'No Shares (FD)' : ((($a->scheme_type ?? '') === 'savings' && (int)$a->share_count === 0) ? 'No Shares (Savings)' : ($a->share_count . ' share(s)')) }}</td><td>
             @if($can('interest.manage'))<form method="post" action="/admin/accounts/{{$a->id}}/interest" style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">@csrf
                 <input name="custom_interest_rate" value="{{$a->custom_interest_rate}}" type="number" step=".001" min="0" max="30" style="width:72px;padding:3px 6px;font-size:11.5px" placeholder="{{$a->annual_rate}}" title="Interest Rate (%)">
                 <select name="interest_method" style="padding:3px 6px;font-size:11.5px" title="Interest Calculation Method">
@@ -5128,38 +5128,57 @@
     function onCustomerCreateSchemeChange() {
         const sel = document.getElementById('customerCreateSchemeSelect');
         const shareBox = document.getElementById('customerCreateShareBox');
+        const shareLabel = document.getElementById('customerCreateShareLabel');
         const shareInput = document.getElementById('customerCreateShareCount');
         const shareReq = document.getElementById('customerCreateShareReq');
         const shareFdHint = document.getElementById('customerCreateShareFdHint');
         const depositInput = document.getElementById('customerCreateOpeningDeposit');
         const hint = document.getElementById('customerCreateDepositHint');
-        const customRate = document.getElementById('createAccountCustomRate');
         if (!sel || !shareInput || !depositInput) return;
 
         const opt = sel.options[sel.selectedIndex];
         const schemeType = (opt?.dataset.type || '').toLowerCase();
+        const freq = (opt?.dataset.freq || '').toLowerCase();
+        const code = (opt?.dataset.code || '').toUpperCase();
         const isFd = schemeType === 'fd';
+        const isSavings = schemeType === 'savings';
 
-        if (isFd) {
+        if (isFd || isSavings) {
             shareInput.disabled = true;
             shareInput.required = false;
+            shareInput.min = 0;
             shareInput.value = 0;
             if (shareBox) shareBox.style.opacity = '0.55';
+            if (shareLabel) shareLabel.innerHTML = 'Allotment of Shares <span id="customerCreateShareReq" style="display:none;color:#dc2626">*</span>';
             if (shareReq) shareReq.style.display = 'none';
-            if (shareFdHint) shareFdHint.style.display = 'block';
-            depositInput.min = 1000;
-            if ((parseFloat(depositInput.value) || 0) < 1000) {
-                depositInput.value = parseFloat(opt?.dataset.min) || 20000;
+            if (shareFdHint) {
+                shareFdHint.textContent = isFd
+                    ? 'Disabled for Fixed Deposit (No share allotment)'
+                    : 'Disabled for Savings Account (No share allotment)';
+                shareFdHint.style.display = 'block';
             }
-            if (hint) {
-                hint.innerHTML = 'Fixed Deposit opening amount only (no share allotment required)';
+            if (isFd) {
+                depositInput.min = 1000;
+                const minFd = parseFloat(opt?.dataset.min) || 20000;
+                if ((parseFloat(depositInput.value) || 0) < 1000) {
+                    depositInput.value = minFd;
+                }
+                if (hint) hint.innerHTML = 'Fixed Deposit opening amount only (no share allotment required)';
+            } else {
+                const minSav = parseFloat(opt?.dataset.min) || 500;
+                depositInput.min = minSav;
+                depositInput.value = minSav;
+                if (hint) hint.innerHTML = `Savings Account opening amount only (min &#8377;${minSav.toLocaleString('en-IN')}, no share allotment)`;
             }
         } else {
+            const isDailyRd = (freq === 'daily' || code === 'RD-DAILY');
+            const shareValue = isDailyRd ? 50 : 500;
             shareInput.disabled = false;
             shareInput.required = true;
+            shareInput.min = 1;
             if ((parseInt(shareInput.value, 10) || 0) < 1) shareInput.value = 1;
             if (shareBox) shareBox.style.opacity = '1';
-            if (shareReq) shareReq.style.display = '';
+            if (shareLabel) shareLabel.innerHTML = `Allotment of Shares (&#8377;${shareValue} each) <span id="customerCreateShareReq" style="color:#dc2626">*</span>`;
             if (shareFdHint) shareFdHint.style.display = 'none';
             calcCustomerCreateDeposit();
         }
@@ -5167,19 +5186,24 @@
 
     function calcCustomerCreateDeposit() {
         const sel = document.getElementById('customerCreateSchemeSelect');
-        const schemeType = (sel?.options[sel.selectedIndex]?.dataset.type || '').toLowerCase();
-        if (schemeType === 'fd') return;
+        const opt = sel?.options[sel.selectedIndex];
+        const schemeType = (opt?.dataset.type || '').toLowerCase();
+        if (schemeType === 'fd' || schemeType === 'savings') return;
+
+        const freq = (opt?.dataset.freq || '').toLowerCase();
+        const code = (opt?.dataset.code || '').toUpperCase();
+        const shareValue = (freq === 'daily' || code === 'RD-DAILY') ? 50 : 500;
 
         const shareInput = document.getElementById('customerCreateShareCount');
         const depositInput = document.getElementById('customerCreateOpeningDeposit');
         const hint = document.getElementById('customerCreateDepositHint');
         if (!shareInput || !depositInput) return;
         const shares = Math.max(1, parseInt(shareInput.value, 10) || 1);
-        const amount = shares * 500;
+        const amount = shares * shareValue;
         depositInput.value = amount;
         depositInput.min = amount;
         if (hint) {
-            hint.innerHTML = `&#8377;500 per share (${shares} share${shares > 1 ? 's' : ''} = &#8377;${amount.toLocaleString('en-IN')})`;
+            hint.innerHTML = `&#8377;${shareValue} per share (${shares} share${shares > 1 ? 's' : ''} = &#8377;${amount.toLocaleString('en-IN')})`;
         }
     }
 
@@ -5187,29 +5211,49 @@
         const sel = document.getElementById('adminSchemeSelect');
         const shareInput = document.getElementById('adminAccountShareCount');
         const shareWrap = document.getElementById('adminAccountShareWrap');
+        const shareLabel = document.getElementById('adminAccountShareLabel');
         const shareFdNote = document.getElementById('adminAccountShareFdNote');
         const depositInput = document.getElementById('adminAccountOpeningDeposit');
         if (!shareInput || !depositInput) return;
 
         const opt = sel?.options[sel.selectedIndex];
-        const isFd = (opt?.dataset.type || '').toLowerCase() === 'fd';
-        if (isFd) {
+        const sType = (opt?.dataset.type || '').toLowerCase();
+        const freq = (opt?.dataset.freq || '').toLowerCase();
+        const code = (opt?.dataset.code || '').toUpperCase();
+        const isFd = sType === 'fd';
+        const isSavings = sType === 'savings';
+
+        if (isFd || isSavings) {
             shareInput.disabled = true;
+            shareInput.min = 0;
             shareInput.value = 0;
             if (shareWrap) shareWrap.style.opacity = '0.55';
-            if (shareFdNote) shareFdNote.style.display = 'block';
-            depositInput.min = 1000;
-            if ((parseFloat(depositInput.value) || 0) < 1000) {
-                depositInput.value = parseFloat(opt?.dataset.min) || 20000;
+            if (shareLabel) shareLabel.textContent = 'Shares (Disabled)';
+            if (shareFdNote) {
+                shareFdNote.textContent = isFd ? 'Disabled for FD (No share allotment)' : 'Disabled for Savings (No share allotment)';
+                shareFdNote.style.display = 'block';
+            }
+            if (isFd) {
+                depositInput.min = 1000;
+                if ((parseFloat(depositInput.value) || 0) < 1000) {
+                    depositInput.value = parseFloat(opt?.dataset.min) || 20000;
+                }
+            } else {
+                const minSav = parseFloat(opt?.dataset.min) || 500;
+                depositInput.min = minSav;
+                depositInput.value = minSav;
             }
             return;
         }
+        const shareValue = (freq === 'daily' || code === 'RD-DAILY') ? 50 : 500;
         shareInput.disabled = false;
+        shareInput.min = 1;
         if (shareWrap) shareWrap.style.opacity = '1';
+        if (shareLabel) shareLabel.innerHTML = `Shares (&#8377;${shareValue} each)`;
         if (shareFdNote) shareFdNote.style.display = 'none';
         if ((parseInt(shareInput.value, 10) || 0) < 1) shareInput.value = 1;
         const shares = Math.max(1, parseInt(shareInput.value, 10) || 1);
-        const amount = shares * 500;
+        const amount = shares * shareValue;
         depositInput.value = amount;
         depositInput.min = amount;
     }
@@ -6672,6 +6716,8 @@
 
         window.addEventListener('DOMContentLoaded', function() {
             updateCreateAccountMaturity();
+            onCustomerCreateSchemeChange();
+            calcAdminAccountDeposit();
         });
     </script>
     @include('admin.partials.edit-account-modal', ['schemes' => $schemes])
