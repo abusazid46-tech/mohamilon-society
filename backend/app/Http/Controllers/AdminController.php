@@ -810,7 +810,7 @@ class AdminController extends Controller
         ]);
         $old = DB::table('accounts')->join('schemes', 'schemes.id', '=', 'accounts.scheme_id')
             ->where('accounts.id', $id)
-            ->select('accounts.*', 'schemes.type as scheme_type', 'schemes.annual_rate as scheme_rate', 'schemes.term_months', 'schemes.deposit_frequency')
+            ->select('accounts.*', 'schemes.code as scheme_code', 'schemes.type as scheme_type', 'schemes.annual_rate as scheme_rate', 'schemes.term_months', 'schemes.deposit_frequency')
             ->firstOrFail();
 
         $method = $data['interest_method'] ?? ($old->interest_method ?? 'simple');
@@ -826,6 +826,7 @@ class AdminController extends Controller
         ];
 
         $schemeObj = (object) [
+            'code' => $old->scheme_code ?? null,
             'type' => $old->scheme_type,
             'term_months' => $old->term_months,
             'deposit_frequency' => $old->deposit_frequency ?? 'monthly',
@@ -838,7 +839,8 @@ class AdminController extends Controller
             (float) $old->principal,
             (float) $old->monthly_commitment,
             $old->opened_on,
-            $old->matures_on
+            $old->matures_on,
+            (int) ($old->share_count ?? 0)
         );
         if ($newMaturity !== null) {
             $updates['maturity_amount'] = $newMaturity;
@@ -928,11 +930,18 @@ class AdminController extends Controller
                 $principal,
                 $monthlyCommitment,
                 $openedOn,
-                $maturesOn
+                $maturesOn,
+                $shareCount
             );
             if ($recalcMat !== null) {
                 $maturityAmount = $recalcMat;
-                if ($isRd && $monthlyCommitment > 0 && (float) $old->principal === (float) $principal && (float) $old->monthly_commitment !== $monthlyCommitment) {
+                if (
+                    $isRd
+                    && $monthlyCommitment > 0
+                    && (float) $old->principal === (float) $principal
+                    && (float) $old->monthly_commitment !== $monthlyCommitment
+                    && ((int) DB::table('rd_installments')->where('account_id', $id)->count() > 0 || (float) $old->principal >= ((float) $old->monthly_commitment * 10))
+                ) {
                     $schedCount = (int) DB::table('rd_installments')->where('account_id', $id)->count();
                     $monthsFallback = (!empty($openedOn) && !empty($maturesOn))
                         ? max(1, (int) round(Carbon::parse($openedOn)->diffInDays(Carbon::parse($maturesOn)) / 30.4375))
@@ -1011,7 +1020,7 @@ class AdminController extends Controller
             $memberAccounts = DB::table('accounts')->join('schemes', 'schemes.id', '=', 'accounts.scheme_id')
                 ->where('accounts.member_id', $id)
                 ->where('accounts.status', 'active')
-                ->select('accounts.*', 'schemes.type as scheme_type', 'schemes.annual_rate as scheme_rate', 'schemes.term_months', 'schemes.deposit_frequency')
+                ->select('accounts.*', 'schemes.code as scheme_code', 'schemes.type as scheme_type', 'schemes.annual_rate as scheme_rate', 'schemes.term_months', 'schemes.deposit_frequency')
                 ->get();
             foreach ($memberAccounts as $acc) {
                 $accUpdates = ['interest_method' => $data['interest_method'], 'updated_at' => now()];
@@ -1022,6 +1031,7 @@ class AdminController extends Controller
                     $effRate = (float) ($acc->custom_interest_rate ?? $acc->scheme_rate);
                 }
                 $schemeObj = (object) [
+                    'code' => $acc->scheme_code ?? null,
                     'type' => $acc->scheme_type,
                     'term_months' => $acc->term_months,
                     'deposit_frequency' => $acc->deposit_frequency ?? 'monthly',
@@ -1034,7 +1044,8 @@ class AdminController extends Controller
                     (float) $acc->principal,
                     (float) $acc->monthly_commitment,
                     $acc->opened_on,
-                    $acc->matures_on
+                    $acc->matures_on,
+                    (int) ($acc->share_count ?? 0)
                 );
                 if ($newMat !== null) {
                     $accUpdates['maturity_amount'] = $newMat;

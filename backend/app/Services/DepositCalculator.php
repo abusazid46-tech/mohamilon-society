@@ -230,7 +230,8 @@ final class DepositCalculator
         ?float $principal = null,
         ?float $monthlyCommitment = null,
         ?string $openedOn = null,
-        ?string $maturesOn = null
+        ?string $maturesOn = null,
+        ?int $shareCount = null
     ): ?float {
         $type = strtolower((string) ($scheme->type ?? ''));
         if (!in_array($type, ['fd', 'rd'], true)) {
@@ -252,26 +253,32 @@ final class DepositCalculator
             return $calc['maturity_amount'];
         }
 
+        $schemeFreq = strtolower((string) ($scheme->deposit_frequency ?? 'monthly'));
+        $isDailyScheme = ($schemeFreq === 'daily' || strtoupper((string) ($scheme->code ?? '')) === 'RD-DAILY');
+        $effectiveComm = $comm > 0
+            ? $comm
+            : (($shareCount !== null && $shareCount > 0 && $p <= 0)
+                ? (float) ($shareCount * ($isDailyScheme ? 50 : 500))
+                : 0.0);
+
         // RD account: handle both scheduled (#fd-rd) and legacy monthly-style (#accounts) RD accounts cleanly
         $schedCount = (int) DB::table('rd_installments')->where('account_id', $accountId)->count();
-        $installment = $comm > 0 ? $comm : $p;
+        $installment = $effectiveComm > 0 ? $effectiveComm : $p;
         if ($installment <= 0) {
             return null;
         }
 
-        $schemeFreq = strtolower((string) ($scheme->deposit_frequency ?? 'monthly'));
         if ($schedCount > 0) {
-            $freq = ($schedCount > ($months * 2) || ($schemeFreq === 'daily' && $schedCount >= 28)) ? 'daily' : 'monthly';
+            $freq = ($schedCount > ($months * 2) || ($isDailyScheme && $schedCount >= 28)) ? 'daily' : 'monthly';
             $summary = self::calculateRdSummary($installment, $schedCount, $rate, $freq, $method);
             return $summary['maturity_amount'];
         }
 
-        $looksLikeDailyTotal = ($schemeFreq === 'daily' && $comm > 0 && $p >= ($comm * 20));
-        if ($looksLikeDailyTotal) {
+        if ($isDailyScheme && $effectiveComm > 0) {
             $days = (!empty($openedOn) && !empty($maturesOn))
                 ? max(1, Carbon::parse($openedOn)->diffInDays(Carbon::parse($maturesOn)))
                 : max(1, $months * 30);
-            $summary = self::calculateRdSummary($comm, $days, $rate, 'daily', $method);
+            $summary = self::calculateRdSummary($effectiveComm, $days, $rate, 'daily', $method);
             return $summary['maturity_amount'];
         }
 

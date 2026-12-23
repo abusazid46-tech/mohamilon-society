@@ -55,7 +55,7 @@
                     </label>
                     <select name="scheme_id" id="editAccScheme" required onchange="onEditAccSchemeChange(); previewEditAccountMaturity();" style="width: 100%; padding: 7px 10px; border: 1.5px solid #cbd5e1; border-radius: 6px; font-size: 13px; box-sizing: border-box;">
                         @foreach($schemes as $s)
-                        <option value="{{ $s->id }}" data-type="{{ strtolower($s->type) }}" data-rate="{{ $s->annual_rate }}" data-freq="{{ $s->deposit_frequency ?? 'monthly' }}">{{ $s->name }} ({{ strtoupper($s->type) }} · {{ $s->annual_rate }}%)</option>
+                        <option value="{{ $s->id }}" data-code="{{ $s->code ?? '' }}" data-type="{{ strtolower($s->type) }}" data-rate="{{ $s->annual_rate }}" data-freq="{{ $s->deposit_frequency ?? 'monthly' }}">{{ $s->name }} ({{ strtoupper($s->type) }} · {{ $s->annual_rate }}%)</option>
                         @endforeach
                     </select>
                 </div>
@@ -130,7 +130,7 @@
                     <label style="font-size: 11.5px; font-weight: 700; color: #334155; display: block; margin-bottom: 4px;">
                         Allotted Shares
                     </label>
-                    <input type="number" name="share_count" id="editAccShareCount" min="0" max="500" style="width: 100%; padding: 7px 10px; border: 1.5px solid #cbd5e1; border-radius: 6px; font-size: 13px; box-sizing: border-box;">
+                    <input type="number" name="share_count" id="editAccShareCount" min="0" max="500" oninput="onEditAccSharesChange()" style="width: 100%; padding: 7px 10px; border: 1.5px solid #cbd5e1; border-radius: 6px; font-size: 13px; box-sizing: border-box;">
                     <small id="editAccShareHint" class="muted" style="font-size: 10.5px;">0 for Fixed Deposit accounts</small>
                 </div>
             </div>
@@ -207,6 +207,7 @@
                 const opt = document.createElement('option');
                 opt.value = data.scheme_id;
                 opt.textContent = (data.scheme_name || 'Scheme #' + data.scheme_id) + ' (' + String(data.scheme_type || '').toUpperCase() + ' · ' + (data.scheme_rate || 0) + '%)';
+                opt.dataset.code = data.scheme_code || '';
                 opt.dataset.type = String(data.scheme_type || '').toLowerCase();
                 opt.dataset.rate = data.scheme_rate || 0;
                 opt.dataset.freq = data.deposit_frequency || 'monthly';
@@ -238,6 +239,9 @@
         const opt = schemeSel.options[schemeSel.selectedIndex];
         const sType = opt ? (opt.dataset.type || '') : '';
         const sRate = opt ? (opt.dataset.rate || '0') : '0';
+        const sFreq = opt ? (opt.dataset.freq || 'monthly') : 'monthly';
+        const sCode = opt ? (opt.dataset.code || '').toUpperCase() : '';
+        const isDailyRd = (sType === 'rd' && (sFreq === 'daily' || sCode === 'RD-DAILY'));
 
         document.getElementById('editAccSchemeRateHint').textContent = 'Scheme default: ' + sRate + '% p.a. (leave rate blank to inherit)';
         document.getElementById('editAccTypeBadge').textContent = (sType || 'DEPOSIT').toUpperCase();
@@ -247,6 +251,7 @@
         const syncRdWrap = document.getElementById('editAccSyncRdWrap');
         const shareInput = document.getElementById('editAccShareCount');
         const shareHint = document.getElementById('editAccShareHint');
+        const sharesVal = Math.max(0, parseInt(shareInput.value, 10) || 0);
 
         if (sType === 'fd') {
             certWrap.style.opacity = '1';
@@ -264,7 +269,11 @@
             syncRdWrap.style.display = 'flex';
             shareInput.readOnly = false;
             shareInput.style.background = '#ffffff';
-            shareHint.textContent = 'Editable for RD accounts';
+            const perShare = isDailyRd ? 50 : 500;
+            const unitLabel = isDailyRd ? 'Daily RD' : 'Monthly RD';
+            shareHint.textContent = isDailyRd
+                ? (sharesVal > 0 ? `${unitLabel}: ₹50/share = ₹${(sharesVal * 50).toLocaleString('en-IN')}/day` : 'Daily RD: ₹50 per share (updates installment)')
+                : (sharesVal > 0 ? `${unitLabel}: ₹500/share = ₹${(sharesVal * 500).toLocaleString('en-IN')}/mo` : 'Monthly RD: ₹500 per share (updates installment)');
         } else {
             certWrap.style.opacity = '0.55';
             document.getElementById('editAccCertNo').disabled = true;
@@ -276,18 +285,45 @@
         }
     }
 
+    function onEditAccSharesChange() {
+        const schemeSel = document.getElementById('editAccScheme');
+        const opt = schemeSel.options[schemeSel.selectedIndex];
+        const sType = opt ? (opt.dataset.type || '') : '';
+        const sFreq = opt ? (opt.dataset.freq || 'monthly') : 'monthly';
+        const sCode = opt ? (opt.dataset.code || '').toUpperCase() : '';
+        const shares = Math.max(0, parseInt(document.getElementById('editAccShareCount').value, 10) || 0);
+        const shareHint = document.getElementById('editAccShareHint');
+
+        if (sType === 'rd') {
+            const isDaily = (sFreq === 'daily' || sCode === 'RD-DAILY');
+            const perShare = isDaily ? 50 : 500;
+            if (shares > 0) {
+                const newComm = shares * perShare;
+                document.getElementById('editAccCommitment').value = newComm.toFixed(2);
+                shareHint.textContent = isDaily
+                    ? `Daily RD: ${shares} × ₹50 = ₹${newComm.toLocaleString('en-IN')}/day`
+                    : `Monthly RD: ${shares} × ₹500 = ₹${newComm.toLocaleString('en-IN')}/mo`;
+            } else {
+                shareHint.textContent = isDaily ? 'Daily RD: ₹50 per share' : 'Monthly RD: ₹500 per share';
+            }
+            previewEditAccountMaturity();
+        }
+    }
+
     function previewEditAccountMaturity() {
         const schemeSel = document.getElementById('editAccScheme');
         const opt = schemeSel.options[schemeSel.selectedIndex];
         const sType = opt ? (opt.dataset.type || '') : '';
         const sRate = parseFloat(opt ? (opt.dataset.rate || '0') : '0') || 0;
         const sFreq = opt ? (opt.dataset.freq || 'monthly') : 'monthly';
+        const sCode = opt ? (opt.dataset.code || '').toUpperCase() : '';
 
         const customRateStr = document.getElementById('editAccRate').value;
         const rate = customRateStr !== '' ? (parseFloat(customRateStr) || 0) : sRate;
         const method = document.getElementById('editAccMethod').value || 'simple';
         const principal = parseFloat(document.getElementById('editAccPrincipal').value) || 0;
         const commitment = parseFloat(document.getElementById('editAccCommitment').value) || 0;
+        const shares = Math.max(0, parseInt(document.getElementById('editAccShareCount').value, 10) || 0);
         const openedStr = document.getElementById('editAccOpenedOn').value;
         const maturesStr = document.getElementById('editAccMaturesOn').value;
 
@@ -309,9 +345,11 @@
                 maturity = principal + (principal * (rate / 100) * t);
             }
         } else if (sType === 'rd') {
-            const inst = commitment > 0 ? commitment : principal;
+            const isDailyScheme = (sFreq === 'daily' || sCode === 'RD-DAILY');
+            const effComm = commitment > 0 ? commitment : ((shares > 0 && principal <= 0) ? (shares * (isDailyScheme ? 50 : 500)) : 0);
+            const inst = effComm > 0 ? effComm : principal;
             if (inst > 0) {
-                const isDaily = (sFreq === 'daily' && commitment > 0 && principal >= (commitment * 20));
+                const isDaily = isDailyScheme && effComm > 0;
                 const n = isDaily ? diffDays : months;
                 const totalPrincipal = inst * n;
                 if (method === 'compound') {
