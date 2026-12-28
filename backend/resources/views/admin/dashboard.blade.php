@@ -2395,8 +2395,8 @@
                         <i class="bi bi-pencil-square"></i> Edit
                     </button>
                     @endif
-                    @if($can('account.reject') || in_array(auth()->user()->role ?? '', ['super_admin','president','manager'], true))
-                    <form method="post" action="/admin/fd/{{$fd->id}}/delete" style="display:inline; margin: 0;" onsubmit="return confirm('Permanently delete Fixed Deposit {{$fd->account_no}} (Cert: {{$fd->certificate_no ?: 'N/A'}}) and reverse all transactions?');">
+                    @if($can('account.reject'))
+                    <form method="post" action="/admin/fd/{{$fd->id}}/delete" style="display:inline; margin: 0;" onsubmit="return confirm('Permanently delete Fixed Deposit {{ addslashes($fd->account_no) }} (Cert: {{ addslashes($fd->certificate_no ?: 'N/A') }}) and reverse all transactions?');">
                         @csrf
                         <button class="button danger" style="padding: 3px 8px; font-size: 11px; background: #dc2626; color: white; border: none; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; gap: 3px;" title="Delete Fixed Deposit Account">
                             <i class="bi bi-trash"></i> Delete
@@ -2475,8 +2475,8 @@
                         <i class="bi bi-pencil-square"></i> Edit
                     </button>
                     @endif
-                    @if($can('account.reject') || in_array(auth()->user()->role ?? '', ['super_admin','president','manager'], true))
-                    <form method="post" action="/admin/rd/{{$rd->id}}/delete" style="display:inline; margin: 0;" onsubmit="return confirm('Permanently delete Recurring Deposit {{$rd->account_no}} and all installments?');">
+                    @if($can('account.reject'))
+                    <form method="post" action="/admin/rd/{{$rd->id}}/delete" style="display:inline; margin: 0;" onsubmit="return confirm('Permanently delete Recurring Deposit {{ addslashes($rd->account_no) }} and all installments?');">
                         @csrf
                         <button class="button danger" style="padding: 3px 8px; font-size: 11px; background: #dc2626; color: white; border: none; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; gap: 3px;" title="Delete Recurring Deposit Account">
                             <i class="bi bi-trash"></i> Delete
@@ -2603,6 +2603,14 @@
                 ]) }}" style="padding: 3px 8px; font-size: 11px; background: #f59e0b; color: white; border: none; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; gap: 3px;" title="Edit All Account Fields">
                     <i class="bi bi-pencil-square"></i> Edit All
                 </button>
+            @endif
+            @if($can('account.reject') && in_array($a->scheme_type ?? '', ['rd', 'fd'], true))
+                <form method="post" action="/admin/{{ ($a->scheme_type ?? '') === 'fd' ? 'fd' : 'rd' }}/{{$a->id}}/delete" style="display:inline;margin:0;" onsubmit="return confirm('Permanently delete {{ ($a->scheme_type ?? '') === 'fd' ? 'Fixed Deposit' : 'Recurring Deposit' }} {{ addslashes($a->account_no) }} and all related records?');">
+                    @csrf
+                    <button class="button danger" style="padding: 3px 8px; font-size: 11px; background: #dc2626; color: white; border: none; border-radius: 4px; cursor: pointer; display: inline-flex; align-items: center; gap: 3px;" title="Delete Account">
+                        <i class="bi bi-trash"></i> Delete
+                    </button>
+                </form>
             @endif
             </div>
         </td></tr>@endforeach</tbody></table>

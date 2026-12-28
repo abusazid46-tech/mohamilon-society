@@ -395,12 +395,14 @@
                                             ✏️ Edit
                                         </button>
                                         @endif
-                                        <form method="post" action="/admin/fd/{{ $fd->id }}/delete" style="display:inline;margin:0;" onsubmit="return confirm('Permanently delete Fixed Deposit {{ $fd->account_no }}?');">
+                                        @if(in_array('account.reject', $permissions ?? [], true))
+                                        <form method="post" action="/admin/fd/{{ $fd->id }}/delete" style="display:inline;margin:0;" onsubmit="return confirm('Permanently delete Fixed Deposit {{ addslashes($fd->account_no) }}?');">
                                             @csrf
                                             <button class="button danger" style="padding: 2px 7px; font-size: 11px; background: #dc2626; color: white; border: none; border-radius: 4px; cursor: pointer;" title="Delete Fixed Deposit">
                                                 <i class="bi bi-trash"></i>
                                             </button>
                                         </form>
+                                        @endif
                                     </div>
                                 </td>
                             </tr>
@@ -479,12 +481,14 @@
                                             ✏️ Edit
                                         </button>
                                         @endif
-                                        <form method="post" action="/admin/rd/{{ $rd->id }}/delete" style="display:inline;margin:0;" onsubmit="return confirm('Permanently delete Recurring Deposit {{ $rd->account_no }} and all installments?');">
+                                        @if(in_array('account.reject', $permissions ?? [], true))
+                                        <form method="post" action="/admin/rd/{{ $rd->id }}/delete" style="display:inline;margin:0;" onsubmit="return confirm('Permanently delete Recurring Deposit {{ addslashes($rd->account_no) }} and all installments?');">
                                             @csrf
                                             <button class="button danger" style="padding: 2px 7px; font-size: 11px; background: #dc2626; color: white; border: none; border-radius: 4px; cursor: pointer;" title="Delete Recurring Deposit">
                                                 <i class="bi bi-trash"></i>
                                             </button>
                                         </form>
+                                        @endif
                                     </div>
                                 </td>
                             </tr>

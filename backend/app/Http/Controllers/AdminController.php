@@ -2766,6 +2766,46 @@ class AdminController extends Controller
         ]);
     }
 
+    private function deleteDepositAccountRows(int $id, bool $isRd): array
+    {
+        $paymentIds = DB::table('payments')->where('account_id', $id)->pluck('id')->all();
+        $postingIds = DB::table('interest_postings')->where('account_id', $id)->pluck('id')->all();
+        $closureIds = DB::table('account_closures')->where('account_id', $id)->pluck('id')->all();
+
+        $deletedInstallments = $isRd ? DB::table('rd_installments')->where('account_id', $id)->delete() : 0;
+
+        $deletedProfitLoss = !empty($postingIds)
+            ? DB::table('profit_loss_entries')->where('source_type', 'interest_posting')->whereIn('source_id', $postingIds)->delete()
+            : 0;
+        $deletedPostings = DB::table('interest_postings')->where('account_id', $id)->delete();
+
+        $deletedCash = DB::table('cash_ledger_entries')->where('source_type', 'account')->where('source_id', $id)->delete();
+        if (!empty($paymentIds)) {
+            $deletedCash += DB::table('cash_ledger_entries')->where('source_type', 'payment')->whereIn('source_id', $paymentIds)->delete();
+        }
+        if (!empty($closureIds)) {
+            $deletedCash += DB::table('cash_ledger_entries')->where('source_type', 'account_closure')->whereIn('source_id', $closureIds)->delete();
+        }
+
+        $deletedClosures = DB::table('account_closures')->where('account_id', $id)->delete();
+        $deletedPayments = DB::table('payments')->where('account_id', $id)->delete();
+        $deletedReceipts = DB::table('receipts')->where('account_id', $id)->delete();
+        $deletedLedger = DB::table('ledger_entries')->where('account_id', $id)->delete();
+        DB::table('accounts')->where('id', $id)->delete();
+
+        return [
+            'deleted' => true,
+            'deleted_rd_installments' => $deletedInstallments,
+            'deleted_payments' => $deletedPayments,
+            'deleted_receipts' => $deletedReceipts,
+            'deleted_ledger_entries' => $deletedLedger,
+            'deleted_interest_postings' => $deletedPostings,
+            'deleted_profit_loss_entries' => $deletedProfitLoss,
+            'deleted_cash_entries' => $deletedCash,
+            'deleted_closures' => $deletedClosures,
+        ];
+    }
+
     public function deleteFd(Request $request, int $id)
     {
         $this->permit($request, 'account.reject');
@@ -2777,14 +2817,8 @@ class AdminController extends Controller
             ->firstOrFail();
 
         DB::transaction(function () use ($account, $request, $id) {
-            DB::table('cash_ledger_entries')->where('source_type', 'account')->where('source_id', $id)->delete();
-            DB::table('receipts')->where('account_id', $id)->delete();
-            DB::table('ledger_entries')->where('account_id', $id)->delete();
-            DB::table('interest_postings')->where('account_id', $id)->delete();
-            DB::table('account_closures')->where('account_id', $id)->delete();
-            DB::table('accounts')->where('id', $id)->delete();
-
-            $this->audit($request, 'fd.deleted', 'account', $id, (array)$account, ['deleted' => true]);
+            $summary = $this->deleteDepositAccountRows($id, false);
+            $this->audit($request, 'fd.deleted', 'account', $id, (array) $account, $summary);
         });
 
         return back()->with('ok', "Fixed Deposit {$account->account_no} (Cert: " . ($account->certificate_no ?: 'N/A') . ") deleted successfully.");
@@ -2801,15 +2835,8 @@ class AdminController extends Controller
             ->firstOrFail();
 
         DB::transaction(function () use ($account, $request, $id) {
-            DB::table('rd_installments')->where('account_id', $id)->delete();
-            DB::table('cash_ledger_entries')->where('source_type', 'account')->where('source_id', $id)->delete();
-            DB::table('receipts')->where('account_id', $id)->delete();
-            DB::table('ledger_entries')->where('account_id', $id)->delete();
-            DB::table('interest_postings')->where('account_id', $id)->delete();
-            DB::table('account_closures')->where('account_id', $id)->delete();
-            DB::table('accounts')->where('id', $id)->delete();
-
-            $this->audit($request, 'rd.deleted', 'account', $id, (array)$account, ['deleted' => true]);
+            $summary = $this->deleteDepositAccountRows($id, true);
+            $this->audit($request, 'rd.deleted', 'account', $id, (array) $account, $summary);
         });
 
         return back()->with('ok', "Recurring Deposit {$account->account_no} deleted successfully.");
