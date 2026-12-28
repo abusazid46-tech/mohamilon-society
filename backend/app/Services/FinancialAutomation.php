@@ -285,7 +285,14 @@ final class FinancialAutomation
                         ? Carbon::parse($depositEntries->first()->posted_at)->toDateString()
                         : null;
                     $openedStr = $rd->opened_on ?: Carbon::parse($rd->created_at)->toDateString();
-                    $startStr = ($earliestDepositStr && $earliestDepositStr < $openedStr) ? $earliestDepositStr : $openedStr;
+                    $startStr = $openedStr;
+                    if ($earliestDepositStr && $earliestDepositStr < $openedStr) {
+                        $daysBeforeOpened = Carbon::parse($earliestDepositStr)->startOfDay()->diffInDays(Carbon::parse($openedStr)->startOfDay());
+                        // Only pull start earlier for genuinely backdated historical ledgers (> 28 days before opened_on)
+                        if ($daysBeforeOpened > 28) {
+                            $startStr = $earliestDepositStr;
+                        }
+                    }
                     $start = Carbon::parse($startStr)->startOfDay();
 
                     $termMonths = (int) ($rd->term_months ?: 0);
@@ -301,8 +308,8 @@ final class FinancialAutomation
                         if ($termMonths > 0) {
                             $n = $termMonths;
                         } elseif ($rd->matures_on) {
-                            $end = Carbon::parse($rd->matures_on);
-                            $n = max(12, $start->diffInMonths($end) + ($end->day >= $start->day ? 0 : 1));
+                            $end = Carbon::parse($rd->matures_on)->startOfDay();
+                            $n = max(12, (int) round($start->diffInMonths($end)));
                             if ($n === 11 && $start->diffInDays($end) >= 330) {
                                 $n = 12;
                             }

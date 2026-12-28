@@ -431,7 +431,7 @@
                             @php
                                 $rdTenureDisplay = $rd->term_months
                                     ?: (($rd->opened_on && $rd->matures_on)
-                                        ? max(1, \Carbon\Carbon::parse($rd->opened_on)->diffInMonths(\Carbon\Carbon::parse($rd->matures_on)) + (\Carbon\Carbon::parse($rd->matures_on)->day >= \Carbon\Carbon::parse($rd->opened_on)->day ? 0 : 1))
+                                        ? max(1, (int) round(\Carbon\Carbon::parse($rd->opened_on)->startOfDay()->diffInMonths(\Carbon\Carbon::parse($rd->matures_on)->startOfDay())))
                                         : 12);
                             @endphp
                             <tr>

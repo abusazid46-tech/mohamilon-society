@@ -914,7 +914,7 @@ class AdminController extends Controller
         $maturesOn = !empty($data['matures_on']) ? Carbon::parse($data['matures_on'])->toDateString() : $old->matures_on;
         $lastInterestPostedOn = !empty($data['last_interest_posted_on'])
             ? Carbon::parse($data['last_interest_posted_on'])->toDateString()
-            : null;
+            : $old->last_interest_posted_on;
 
         $maturityAmount = array_key_exists('maturity_amount', $data) && $data['maturity_amount'] !== null && $data['maturity_amount'] !== ''
             ? round((float) $data['maturity_amount'], 2)
